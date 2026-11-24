@@ -84,6 +84,9 @@ Add persisted delivery metadata separate from log payloads:
 next_log_delivery_at
 delivery_pause_reason
 last_safe_error_code
+quota_pause_id
+quota_usage_date
+quota_evicted_log_count
 ```
 
 Do not persist response bodies, credentials, API keys, installation tokens, or
@@ -98,6 +101,48 @@ be explicit and small; message content is excluded by default.
 Authorization failures pause delivery rather than dead-lettering logs because
 an owner may restore credentials or scopes. Revoked installations must retain
 the existing no-API-key-fallback security behavior.
+
+## Quota loss reporting
+
+When queue capacity removes the oldest log while `delivery_pause_reason` is
+`dailyLimitReached`, increment a persisted cumulative counter for the active
+quota pause. Generate one random `quota_pause_id` when the pause begins and keep
+it stable across restarts and report retries. The API-provided UTC usage date is
+stored with it; the SDK does not derive the quota date from local time.
+
+After authentication and connectivity recover, report a privacy-safe cumulative
+summary to:
+
+```http
+POST /api/installations/ingestion-diagnostics
+```
+
+```json
+{
+  "pause_id": "stable-random-id",
+  "usage_date": "2026-11-20",
+  "dropped_logs": 142,
+  "first_dropped_at": "2026-11-20T18:04:00Z",
+  "last_dropped_at": "2026-11-20T22:11:00Z"
+}
+```
+
+Reports contain no messages, event IDs, device identifiers, credentials, queue
+contents, or API response bodies. `dropped_logs` is cumulative for the pause so
+the API can idempotently retain the greatest reported value. Reporting uses the
+installation token, is independently rate limited, and does not consume log
+allowance. Direct API-key mode does not report confirmed loss in the first
+release because it lacks a unique authenticated installation identity.
+
+Clear a completed pause report only after the API acknowledges its latest
+cumulative value. If new evictions occur before reset, increase and report the
+same pause again. Keep a small bounded list of unacknowledged summaries so one
+offline day does not overwrite another.
+
+These reports are a lower bound. The SDK cannot report logs lost when an app is
+uninstalled, its storage is cleared, the device never reconnects, or the
+process is terminated before persisting the counter. Therefore, no report means
+"no confirmed SDK-reported drops," not "no logs were lost."
 
 ## Public diagnostics
 
@@ -129,7 +174,8 @@ users.
 - Changing API base URL, API key, or installation identity clears only pause
   metadata that belongs to the previous delivery identity.
 - Queue eviction continues while paused; diagnostics report that bounded local
-  storage may discard the oldest logs before reset.
+  storage may discard the oldest logs before reset and increment the active
+  pause's persisted loss counter.
 
 ## Implementation phases
 
@@ -137,10 +183,13 @@ users.
    behavior change for successful requests.
 2. Add `Retry-After` support for existing rate-limit responses.
 3. Persist pause metadata and implement quota-aware scheduling.
-4. Add bounded dead-letter handling for permanent validation failures.
-5. Add the optional public delivery-state diagnostics API.
-6. Release the compatible SDK before API daily-limit enforcement is enabled.
-7. Consider adaptive prefix batching only after the basic pause behavior is
+4. Track quota-specific queue evictions with a stable pause ID and cumulative
+   persisted counter.
+5. Add idempotent, privacy-safe installation loss reporting.
+6. Add bounded dead-letter handling for permanent validation failures.
+7. Add the optional public delivery-state diagnostics API.
+8. Release the compatible SDK before API daily-limit enforcement is enabled.
+9. Consider adaptive prefix batching only after the basic pause behavior is
    proven in production.
 
 ## Testing
@@ -158,6 +207,14 @@ users.
 - `401` retries authentication once; revoked or missing-scope access pauses
   without falling back to an embedded API key.
 - Queue capacity eviction remains deterministic during a long quota pause.
+- Quota-specific eviction increments a persisted cumulative counter; ordinary
+  offline eviction is not mislabeled as quota-caused.
+- Repeated loss reports use one pause ID, never decrease the cumulative count,
+  and clear only after acknowledgement.
+- Loss reports contain no log payload or credential data and do not enter the
+  log queue.
+- Multiple offline quota days preserve separate bounded pending summaries.
+- API-key-only mode does not claim confirmed per-installation loss.
 - Concurrent `flush()` calls still share one in-flight operation.
 - Fake time tests cover UTC midnight, local DST changes, and clock skew.
 
@@ -170,5 +227,8 @@ users.
 - A permanent invalid event cannot block the complete queue indefinitely.
 - Authentication failures preserve the installation-token security boundary.
 - Quota pauses survive application restarts and connectivity changes.
+- Queue eviction during a quota pause is reported later as a privacy-safe,
+  idempotent lower bound when installation authentication is available.
+- Missing loss reports are never treated as proof that delivery was complete.
 - Existing applications that do not consume diagnostics retain the same public
   logging API.
