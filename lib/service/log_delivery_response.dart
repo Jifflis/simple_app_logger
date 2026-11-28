@@ -2,7 +2,13 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-enum LogDeliveryResponseKind { success, retryable, rateLimited, dailyLimit }
+enum LogDeliveryResponseKind {
+  success,
+  retryable,
+  permanentlyRejected,
+  rateLimited,
+  dailyLimit,
+}
 
 class LogDeliveryResponse {
   const LogDeliveryResponse({required this.kind, this.retryAt, this.usageDate});
@@ -17,6 +23,12 @@ class LogDeliveryResponse {
   }) {
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return const LogDeliveryResponse(kind: LogDeliveryResponseKind.success);
+    }
+
+    if (response.statusCode == 400 || response.statusCode == 413) {
+      return const LogDeliveryResponse(
+        kind: LogDeliveryResponseKind.permanentlyRejected,
+      );
     }
 
     if (response.statusCode != 429) {

@@ -6,6 +6,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import '../collections/failed_request.dart';
+import 'dead_letter_summary.dart';
 import 'api_diagnostics.dart';
 import 'installation_auth.dart';
 import 'log_delivery_response.dart';
@@ -29,6 +30,7 @@ class HttpUtil {
   static Duration _logFlushInterval = const Duration(seconds: 5);
   static int _logFlushFailureCount = 0;
   static bool _logSchedulingEnabled = true;
+  static bool _isIsolatingRejectedBatch = false;
   static InstallationAuthManager? _authManager;
   static Future<bool> Function()? _beforeLogFlush;
   static void Function()? _onLogDeviceMissing;
@@ -44,6 +46,7 @@ class HttpUtil {
   static const String _quotaPauseIdKey = 'quota_pause_id';
   static const String _quotaUsageDateKey = 'quota_usage_date';
   static const String _quotaLossSummariesKey = 'quota_loss_summaries';
+  static const String _deadLetterSummariesKey = 'dead_letter_summaries';
 
   static Future<Map<String, String>> getHeaders() async {
     final authManager = _authManager;
@@ -114,6 +117,7 @@ class HttpUtil {
     _ingestionDiagnosticsUrl = ingestionDiagnosticsUrl;
     _logDeliveryScope = logDeliveryScope;
     _logSchedulingEnabled = true;
+    _isIsolatingRejectedBatch = false;
 
     if ((_box?.isOpen ?? false) &&
         (_pendingLogsBox?.isOpen ?? false) &&
@@ -169,6 +173,7 @@ class HttpUtil {
         _quotaPauseIdKey,
         _quotaUsageDateKey,
         _quotaLossSummariesKey,
+        _deadLetterSummariesKey,
       ]);
       await state.put(_deliveryScopeKey, scope);
     }
@@ -252,17 +257,23 @@ class HttpUtil {
     }
 
     while (box.isNotEmpty) {
-      final keys = box.keys.take(_logBatchSize).toList(growable: false);
+      final batchSize = _isIsolatingRejectedBatch ? 1 : _logBatchSize;
+      final candidateKeys = box.keys.take(batchSize).toList(growable: false);
+      final keys = <dynamic>[];
+      final invalidKeys = <dynamic>[];
       final logs = <Map<String, dynamic>>[];
-      for (final key in keys) {
+      for (final key in candidateKeys) {
         final value = box.get(key);
         if (value is Map) {
+          keys.add(key);
           logs.add(Map<String, dynamic>.from(value));
+        } else {
+          invalidKeys.add(key);
         }
       }
+      if (invalidKeys.isNotEmpty) await box.deleteAll(invalidKeys);
 
       if (logs.isEmpty) {
-        await box.deleteAll(keys);
         continue;
       }
 
@@ -297,6 +308,23 @@ class HttpUtil {
           _scheduleLogFlush(retryAt.difference(DateTime.now().toUtc()));
           return;
         }
+        if (deliveryResponse.kind ==
+            LogDeliveryResponseKind.permanentlyRejected) {
+          if (logs.length > 1) {
+            _isIsolatingRejectedBatch = true;
+            continue;
+          }
+          await _recordDeadLetter(
+            log: logs.single,
+            reason: response.statusCode == 413
+                ? 'payload_too_large'
+                : 'validation_rejected',
+          );
+          await box.deleteAll(keys);
+          _isIsolatingRejectedBatch = false;
+          _logFlushFailureCount = 0;
+          continue;
+        }
         if (deliveryResponse.kind != LogDeliveryResponseKind.success) {
           _scheduleLogRetry();
           return;
@@ -309,6 +337,22 @@ class HttpUtil {
       _logFlushFailureCount = 0;
       await box.deleteAll(keys);
     }
+    _isIsolatingRejectedBatch = false;
+  }
+
+  static Future<void> _recordDeadLetter({
+    required Map<String, dynamic> log,
+    required String reason,
+  }) async {
+    final state = _logDeliveryStateBox;
+    if (state == null || !state.isOpen) return;
+    final summaries = DeadLetterSummary.record(
+      storedSummaries: state.get(_deadLetterSummariesKey),
+      log: log,
+      reason: reason,
+      rejectedAt: DateTime.now().toUtc(),
+    );
+    await state.put(_deadLetterSummariesKey, summaries);
   }
 
   static Future<Duration?> _deliveryPauseRemaining() async {

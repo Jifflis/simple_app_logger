@@ -194,7 +194,9 @@ users.
    Reports use installation authentication only, stay outside the failed-request
    and log queues, and clear locally only after a current cumulative count is
    acknowledged.
-6. Add bounded dead-letter handling for permanent validation failures.
+6. **Complete:** Add bounded dead-letter handling for permanent `400` and `413`
+   failures. Split rejected batches into single-event requests, remove only an
+   individually rejected event, and retain at most 25 payload-free summaries.
 7. Add the optional public delivery-state diagnostics API.
 8. Release the compatible SDK before API daily-limit enforcement is enabled.
 9. Consider adaptive prefix batching only after the basic pause behavior is

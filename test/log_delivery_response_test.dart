@@ -99,4 +99,19 @@ void main() {
     expect(result.kind, LogDeliveryResponseKind.retryable);
     expect(result.retryAt, isNull);
   });
+
+  test('validation and payload-size failures are permanently rejected', () {
+    for (final statusCode in [400, 413]) {
+      final result = LogDeliveryResponse.classify(
+        http.Response('untrusted response body', statusCode),
+        now: now,
+      );
+
+      expect(
+        result.kind,
+        LogDeliveryResponseKind.permanentlyRejected,
+        reason: 'status $statusCode',
+      );
+    }
+  });
 }
