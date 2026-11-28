@@ -87,7 +87,7 @@ delivery_scope (one-way API-key fingerprint)
 last_safe_error_code
 quota_pause_id
 quota_usage_date
-quota_evicted_log_count
+quota_loss_summaries (bounded to seven UTC quota pauses)
 ```
 
 Do not persist response bodies, credentials, API keys, installation tokens, or
@@ -187,8 +187,9 @@ users.
 3. **Complete:** Persist pause metadata and implement quota-aware scheduling.
    Pause state is scoped by a one-way API-key fingerprint so changing projects
    clears stale scheduling metadata without persisting the credential.
-4. Track quota-specific queue evictions with a stable pause ID and cumulative
-   persisted counter.
+4. **Complete:** Track quota-specific queue evictions with a stable pause ID and
+   cumulative persisted counter. Keep at most seven privacy-safe summaries so
+   several offline quota days do not overwrite one another.
 5. Add idempotent, privacy-safe installation loss reporting.
 6. Add bounded dead-letter handling for permanent validation failures.
 7. Add the optional public delivery-state diagnostics API.

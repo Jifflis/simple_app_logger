@@ -9,6 +9,8 @@ import '../collections/failed_request.dart';
 import 'api_diagnostics.dart';
 import 'installation_auth.dart';
 import 'log_delivery_response.dart';
+import 'quota_loss_summary.dart';
+import '../util/uuid_util.dart';
 
 class HttpUtil {
   static Box<FailedRequest>? _box;
@@ -37,6 +39,9 @@ class HttpUtil {
   static const String _deliveryScopeKey = 'delivery_scope';
   static const String _dailyLimitPauseReason = 'daily_limit_reached';
   static const String _rateLimitPauseReason = 'rate_limited';
+  static const String _quotaPauseIdKey = 'quota_pause_id';
+  static const String _quotaUsageDateKey = 'quota_usage_date';
+  static const String _quotaLossSummariesKey = 'quota_loss_summaries';
 
   static Future<Map<String, String>> getHeaders() async {
     final authManager = _authManager;
@@ -154,7 +159,13 @@ class HttpUtil {
 
     final storedScope = state.get(_deliveryScopeKey);
     if (storedScope != scope) {
-      await state.deleteAll([_nextLogDeliveryAtKey, _deliveryPauseReasonKey]);
+      await state.deleteAll([
+        _nextLogDeliveryAtKey,
+        _deliveryPauseReasonKey,
+        _quotaPauseIdKey,
+        _quotaUsageDateKey,
+        _quotaLossSummariesKey,
+      ]);
       await state.put(_deliveryScopeKey, scope);
     }
   }
@@ -170,6 +181,7 @@ class HttpUtil {
     _logBatchUrl = url;
     while (box.length >= _maxQueuedLogs && box.isNotEmpty) {
       await box.delete(box.keys.first);
+      await _recordQuotaEviction();
     }
     await box.add(Map<String, dynamic>.from(body));
 
@@ -275,6 +287,7 @@ class HttpUtil {
             reason: deliveryResponse.kind == LogDeliveryResponseKind.dailyLimit
                 ? _dailyLimitPauseReason
                 : _rateLimitPauseReason,
+            usageDate: deliveryResponse.usageDate,
           );
           _logFlushFailureCount = 0;
           _scheduleLogFlush(retryAt.difference(DateTime.now().toUtc()));
@@ -316,6 +329,7 @@ class HttpUtil {
   static Future<void> _pauseLogDelivery({
     required DateTime retryAt,
     required String reason,
+    String? usageDate,
   }) async {
     final state = _logDeliveryStateBox;
     if (state == null || !state.isOpen) return;
@@ -323,6 +337,39 @@ class HttpUtil {
       _nextLogDeliveryAtKey: retryAt.toUtc().toIso8601String(),
       _deliveryPauseReasonKey: reason,
     });
+    if (reason == _dailyLimitPauseReason && usageDate == null) {
+      await state.deleteAll([_quotaPauseIdKey, _quotaUsageDateKey]);
+    } else if (reason == _dailyLimitPauseReason) {
+      final existingUsageDate = state.get(_quotaUsageDateKey);
+      final existingPauseId = state.get(_quotaPauseIdKey);
+      if (existingUsageDate != usageDate || existingPauseId is! String) {
+        await state.putAll({
+          _quotaPauseIdKey: UUIDGenerator.instance.generate(),
+          _quotaUsageDateKey: usageDate,
+        });
+      }
+    }
+  }
+
+  static Future<void> _recordQuotaEviction() async {
+    final state = _logDeliveryStateBox;
+    if (state == null ||
+        !state.isOpen ||
+        state.get(_deliveryPauseReasonKey) != _dailyLimitPauseReason) {
+      return;
+    }
+
+    final pauseId = state.get(_quotaPauseIdKey);
+    final usageDate = state.get(_quotaUsageDateKey);
+    if (pauseId is! String || usageDate is! String) return;
+
+    final summaries = QuotaLossSummary.recordEviction(
+      storedSummaries: state.get(_quotaLossSummariesKey),
+      pauseId: pauseId,
+      usageDate: usageDate,
+      occurredAt: DateTime.now().toUtc(),
+    );
+    await state.put(_quotaLossSummariesKey, summaries);
   }
 
   static void _scheduleLogRetry() {

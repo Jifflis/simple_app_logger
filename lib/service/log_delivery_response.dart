@@ -5,10 +5,11 @@ import 'package:http/http.dart' as http;
 enum LogDeliveryResponseKind { success, retryable, rateLimited, dailyLimit }
 
 class LogDeliveryResponse {
-  const LogDeliveryResponse({required this.kind, this.retryAt});
+  const LogDeliveryResponse({required this.kind, this.retryAt, this.usageDate});
 
   final LogDeliveryResponseKind kind;
   final DateTime? retryAt;
+  final String? usageDate;
 
   static LogDeliveryResponse classify(
     http.Response response, {
@@ -30,6 +31,7 @@ class LogDeliveryResponse {
           ? LogDeliveryResponseKind.dailyLimit
           : LogDeliveryResponseKind.rateLimited,
       retryAt: retryAt,
+      usageDate: isDailyLimit ? _usageDate(body?['usage_date']) : null,
     );
   }
 
@@ -74,5 +76,16 @@ class LogDeliveryResponse {
       _ => null,
     };
     return seconds != null && seconds > 0 ? seconds : null;
+  }
+
+  static String? _usageDate(Object? value) {
+    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+      return null;
+    }
+    final parsed = DateTime.tryParse('${value}T00:00:00Z');
+    if (parsed == null || parsed.toIso8601String().substring(0, 10) != value) {
+      return null;
+    }
+    return value;
   }
 }

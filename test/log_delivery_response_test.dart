@@ -22,6 +22,7 @@ void main() {
       http.Response(
         jsonEncode({
           'error_code': 'daily_log_limit_exceeded',
+          'usage_date': '2026-11-28',
           'resets_at': '2026-11-29T00:00:00Z',
         }),
         429,
@@ -32,6 +33,7 @@ void main() {
 
     expect(result.kind, LogDeliveryResponseKind.dailyLimit);
     expect(result.retryAt, now.add(const Duration(seconds: 90)));
+    expect(result.usageDate, '2026-11-28');
   });
 
   test('daily quota response falls back to the UTC reset timestamp', () {
@@ -69,6 +71,23 @@ void main() {
 
     expect(result.kind, LogDeliveryResponseKind.rateLimited);
     expect(result.retryAt, isNull);
+  });
+
+  test('daily quota ignores a malformed usage date', () {
+    final result = LogDeliveryResponse.classify(
+      http.Response(
+        jsonEncode({
+          'error_code': 'daily_log_limit_exceeded',
+          'usage_date': '2026-02-31',
+          'retry_after': 30,
+        }),
+        429,
+      ),
+      now: now,
+    );
+
+    expect(result.kind, LogDeliveryResponseKind.dailyLimit);
+    expect(result.usageDate, isNull);
   });
 
   test('other failures use the existing retry path', () {
