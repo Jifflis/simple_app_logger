@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:simple_app_logger/service/installation_auth.dart';
@@ -92,6 +93,7 @@ class SimpleAppLogger {
       logFlushInterval: flushInterval,
       maxQueuedLogs: maxQueuedLogs,
       logBatchUrl: _endpoint('/api/logs/batch'),
+      logDeliveryScope: sha256.convert(utf8.encode(apiKey)).toString(),
       beforeLogFlush: _ensureDeliveryReady,
       onLogDeviceMissing: () => _deviceInitialized = false,
       apiLog: apiLog,

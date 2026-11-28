@@ -8,15 +8,18 @@ import 'package:path_provider/path_provider.dart';
 import '../collections/failed_request.dart';
 import 'api_diagnostics.dart';
 import 'installation_auth.dart';
+import 'log_delivery_response.dart';
 
 class HttpUtil {
   static Box<FailedRequest>? _box;
   static Box<dynamic>? _pendingLogsBox;
+  static Box<dynamic>? _logDeliveryStateBox;
   static Future<void>? _initialization;
   static bool _isResending = false;
   static Future<void>? _logFlush;
   static Timer? _logFlushTimer;
   static String? _logBatchUrl;
+  static String? _logDeliveryScope;
   static int _logBatchSize = 25;
   static int _maxQueuedLogs = 1000;
   static Duration _logFlushInterval = const Duration(seconds: 5);
@@ -29,6 +32,11 @@ class HttpUtil {
   static const int _maxBackoffSeconds = 60; // Max exponential backoff
   static const int _maxSupportedLogBatchSize = 50;
   static const Duration _requestTimeout = Duration(seconds: 15);
+  static const String _nextLogDeliveryAtKey = 'next_log_delivery_at';
+  static const String _deliveryPauseReasonKey = 'delivery_pause_reason';
+  static const String _deliveryScopeKey = 'delivery_scope';
+  static const String _dailyLimitPauseReason = 'daily_limit_reached';
+  static const String _rateLimitPauseReason = 'rate_limited';
 
   static Future<Map<String, String>> getHeaders() async {
     final authManager = _authManager;
@@ -53,6 +61,7 @@ class HttpUtil {
     Duration logFlushInterval = const Duration(seconds: 5),
     int maxQueuedLogs = 1000,
     String? logBatchUrl,
+    required String logDeliveryScope,
     Future<bool> Function()? beforeLogFlush,
     void Function()? onLogDeviceMissing,
     void Function(String message)? apiLog,
@@ -94,9 +103,13 @@ class HttpUtil {
     _logFlushInterval = logFlushInterval;
     _maxQueuedLogs = maxQueuedLogs;
     _logBatchUrl = logBatchUrl ?? _logBatchUrl;
+    _logDeliveryScope = logDeliveryScope;
     _logSchedulingEnabled = true;
 
-    if ((_box?.isOpen ?? false) && (_pendingLogsBox?.isOpen ?? false)) {
+    if ((_box?.isOpen ?? false) &&
+        (_pendingLogsBox?.isOpen ?? false) &&
+        (_logDeliveryStateBox?.isOpen ?? false)) {
+      await _prepareDeliveryState();
       _scheduleLogFlush();
       return;
     }
@@ -129,7 +142,21 @@ class HttpUtil {
     }
     _box = await Hive.openBox<FailedRequest>('failed_requests');
     _pendingLogsBox = await Hive.openBox<dynamic>('pending_logs');
+    _logDeliveryStateBox = await Hive.openBox<dynamic>('log_delivery_state');
+    await _prepareDeliveryState();
     _scheduleLogFlush();
+  }
+
+  static Future<void> _prepareDeliveryState() async {
+    final state = _logDeliveryStateBox;
+    final scope = _logDeliveryScope;
+    if (state == null || !state.isOpen || scope == null) return;
+
+    final storedScope = state.get(_deliveryScopeKey);
+    if (storedScope != scope) {
+      await state.deleteAll([_nextLogDeliveryAtKey, _deliveryPauseReasonKey]);
+      await state.put(_deliveryScopeKey, scope);
+    }
   }
 
   /// Persist a log and schedule it for batched delivery.
@@ -189,6 +216,12 @@ class HttpUtil {
     final url = _logBatchUrl;
     if (box == null || !box.isOpen || box.isEmpty || url == null) return;
 
+    final pauseRemaining = await _deliveryPauseRemaining();
+    if (pauseRemaining != null) {
+      _scheduleLogFlush(pauseRemaining);
+      return;
+    }
+
     final beforeFlush = _beforeLogFlush;
     if (beforeFlush != null) {
       try {
@@ -226,7 +259,28 @@ class HttpUtil {
         if (response.statusCode == 404) {
           _onLogDeviceMissing?.call();
         }
-        if (response.statusCode < 200 || response.statusCode >= 300) {
+        final deliveryResponse = LogDeliveryResponse.classify(
+          response,
+          now: DateTime.now().toUtc(),
+        );
+        if (deliveryResponse.kind == LogDeliveryResponseKind.dailyLimit ||
+            deliveryResponse.kind == LogDeliveryResponseKind.rateLimited) {
+          final retryAt = deliveryResponse.retryAt;
+          if (retryAt == null) {
+            _scheduleLogRetry();
+            return;
+          }
+          await _pauseLogDelivery(
+            retryAt: retryAt,
+            reason: deliveryResponse.kind == LogDeliveryResponseKind.dailyLimit
+                ? _dailyLimitPauseReason
+                : _rateLimitPauseReason,
+          );
+          _logFlushFailureCount = 0;
+          _scheduleLogFlush(retryAt.difference(DateTime.now().toUtc()));
+          return;
+        }
+        if (deliveryResponse.kind != LogDeliveryResponseKind.success) {
           _scheduleLogRetry();
           return;
         }
@@ -238,6 +292,37 @@ class HttpUtil {
       _logFlushFailureCount = 0;
       await box.deleteAll(keys);
     }
+  }
+
+  static Future<Duration?> _deliveryPauseRemaining() async {
+    final state = _logDeliveryStateBox;
+    if (state == null || !state.isOpen) return null;
+
+    final stored = state.get(_nextLogDeliveryAtKey);
+    final retryAt = stored is String
+        ? DateTime.tryParse(stored)?.toUtc()
+        : null;
+    final now = DateTime.now().toUtc();
+    if (retryAt != null && retryAt.isAfter(now)) {
+      return retryAt.difference(now);
+    }
+
+    if (stored != null || state.containsKey(_deliveryPauseReasonKey)) {
+      await state.deleteAll([_nextLogDeliveryAtKey, _deliveryPauseReasonKey]);
+    }
+    return null;
+  }
+
+  static Future<void> _pauseLogDelivery({
+    required DateTime retryAt,
+    required String reason,
+  }) async {
+    final state = _logDeliveryStateBox;
+    if (state == null || !state.isOpen) return;
+    await state.putAll({
+      _nextLogDeliveryAtKey: retryAt.toUtc().toIso8601String(),
+      _deliveryPauseReasonKey: reason,
+    });
   }
 
   static void _scheduleLogRetry() {

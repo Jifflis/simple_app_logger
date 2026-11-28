@@ -1,7 +1,7 @@
 # Daily log ingestion quotas
 
-**Status:** Planned
-**Last reviewed:** 2026-11-24
+**Status:** In progress
+**Last reviewed:** 2026-11-28
 **Companion API specification:**
 `app_logger_api/docs/features/retention-price-plans.md`
 
@@ -83,6 +83,7 @@ Add persisted delivery metadata separate from log payloads:
 ```text
 next_log_delivery_at
 delivery_pause_reason
+delivery_scope (one-way API-key fingerprint)
 last_safe_error_code
 quota_pause_id
 quota_usage_date
@@ -179,10 +180,13 @@ users.
 
 ## Implementation phases
 
-1. Introduce an internal response parser and typed delivery decision with no
-   behavior change for successful requests.
-2. Add `Retry-After` support for existing rate-limit responses.
-3. Persist pause metadata and implement quota-aware scheduling.
+1. **Complete:** Introduce an internal response parser and typed delivery
+   decision with no behavior change for successful requests.
+2. **Complete:** Add delta-seconds `Retry-After` support for existing rate-limit
+   responses.
+3. **Complete:** Persist pause metadata and implement quota-aware scheduling.
+   Pause state is scoped by a one-way API-key fingerprint so changing projects
+   clears stale scheduling metadata without persisting the credential.
 4. Track quota-specific queue evictions with a stable pause ID and cumulative
    persisted counter.
 5. Add idempotent, privacy-safe installation loss reporting.
