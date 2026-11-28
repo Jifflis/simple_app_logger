@@ -161,6 +161,26 @@ enum LogDeliveryState {
 }
 ```
 
+The SDK exposes both `SimpleAppLogger.deliveryStatus` for the current snapshot
+and the broadcast `SimpleAppLogger.deliveryStates` stream for changes. Each
+`LogDeliveryStatus` contains only `state`, `queuedLogs`, and an optional UTC
+`nextRetryAt`.
+
+```dart
+final current = SimpleAppLogger.deliveryStatus;
+final subscription = SimpleAppLogger.deliveryStates.listen((status) {
+  if (status.state == LogDeliveryState.dailyLimitReached) {
+    showQuotaMessage(status.queuedLogs, status.nextRetryAt);
+  }
+});
+```
+
+`invalidEvent` is emitted after an individually rejected event is safely moved
+out of the active queue; delivery then continues. `authenticationRequired`
+covers rejected or insufficient credentials, while `offline` covers transport
+and retryable service failures. Restored persisted pauses emit their applicable
+rate-limit state during initialization.
+
 For `dailyLimitReached`, include only safe values such as queued count and next
 retry time. Diagnostics must not expose credentials, full response bodies, or
 log message contents. Applications are not required to show these states to end
@@ -197,7 +217,8 @@ users.
 6. **Complete:** Add bounded dead-letter handling for permanent `400` and `413`
    failures. Split rejected batches into single-event requests, remove only an
    individually rejected event, and retain at most 25 payload-free summaries.
-7. Add the optional public delivery-state diagnostics API.
+7. **Complete:** Add the optional public delivery-state diagnostics API with a
+   current snapshot and broadcast change stream.
 8. Release the compatible SDK before API daily-limit enforcement is enabled.
 9. Consider adaptive prefix batching only after the basic pause behavior is
    proven in production.

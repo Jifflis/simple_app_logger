@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 enum LogDeliveryResponseKind {
   success,
   retryable,
+  authenticationRequired,
   permanentlyRejected,
   rateLimited,
   dailyLimit,
@@ -28,6 +29,12 @@ class LogDeliveryResponse {
     if (response.statusCode == 400 || response.statusCode == 413) {
       return const LogDeliveryResponse(
         kind: LogDeliveryResponseKind.permanentlyRejected,
+      );
+    }
+
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      return const LogDeliveryResponse(
+        kind: LogDeliveryResponseKind.authenticationRequired,
       );
     }
 

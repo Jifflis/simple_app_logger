@@ -7,11 +7,14 @@ import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:simple_app_logger/service/installation_auth.dart';
 import 'package:simple_app_logger/service/http_util.dart';
+import 'package:simple_app_logger/service/log_delivery_status.dart';
 import 'package:simple_app_logger/util/date_util.dart';
 import 'package:simple_app_logger/util/device_info.dart';
 import 'package:simple_app_logger/util/package_version.dart';
 import 'package:simple_app_logger/util/prefs.dart';
 import 'package:simple_app_logger/util/uuid_util.dart';
+
+export 'package:simple_app_logger/service/log_delivery_status.dart';
 
 class SimpleAppLogger {
   SimpleAppLogger._();
@@ -33,6 +36,19 @@ class SimpleAppLogger {
   static bool Function(Object error, StackTrace stack)?
   _previousPlatformErrorHandler;
   static bool _capturesUnhandledErrors = false;
+  static final StreamController<LogDeliveryStatus> _deliveryStatusController =
+      StreamController<LogDeliveryStatus>.broadcast(sync: true);
+  static LogDeliveryStatus _deliveryStatus = const LogDeliveryStatus(
+    state: LogDeliveryState.ready,
+    queuedLogs: 0,
+  );
+
+  /// The latest privacy-safe log delivery state.
+  static LogDeliveryStatus get deliveryStatus => _deliveryStatus;
+
+  /// Broadcasts delivery-state changes without exposing queued log contents.
+  static Stream<LogDeliveryStatus> get deliveryStates =>
+      _deliveryStatusController.stream;
 
   static String _endpoint(String path) {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
@@ -97,8 +113,9 @@ class SimpleAppLogger {
         '/api/installations/ingestion-diagnostics',
       ),
       logDeliveryScope: sha256.convert(utf8.encode(apiKey)).toString(),
-      beforeLogFlush: _ensureDeliveryReady,
+      beforeLogFlush: _deliveryReadiness,
       onLogDeviceMissing: () => _deviceInitialized = false,
+      onLogDeliveryStatus: _updateDeliveryStatus,
       apiLog: apiLog,
     );
     isInit = true;
@@ -126,11 +143,11 @@ class SimpleAppLogger {
     return instanceId;
   }
 
-  static Future<bool> _ensureDeliveryReady() async {
-    if (!isInit) return false;
+  static Future<LogDeliveryState> _deliveryReadiness() async {
+    if (!isInit) return LogDeliveryState.authenticationRequired;
     try {
       await HttpUtil.ensureAuthenticated();
-      if (_deviceInitialized) return true;
+      if (_deviceInitialized) return LogDeliveryState.ready;
 
       final deviceId = await DeviceHelper.getDeviceId();
       final deviceIdKind = deviceId == null
@@ -163,10 +180,31 @@ class SimpleAppLogger {
           response != null &&
           response.statusCode >= 200 &&
           response.statusCode < 300;
-      return _deviceInitialized;
+      if (_deviceInitialized) return LogDeliveryState.ready;
+      if (response?.statusCode == 401 || response?.statusCode == 403) {
+        return LogDeliveryState.authenticationRequired;
+      }
+      return LogDeliveryState.offline;
+    } on InstallationRevokedException {
+      return LogDeliveryState.authenticationRequired;
     } catch (_) {
+      return LogDeliveryState.offline;
+    }
+  }
+
+  static Future<bool> _ensureDeliveryReady() async {
+    final readiness = await _deliveryReadiness();
+    if (readiness != LogDeliveryState.ready) {
+      HttpUtil.reportDeliveryState(readiness);
       return false;
     }
+    return true;
+  }
+
+  static void _updateDeliveryStatus(LogDeliveryStatus status) {
+    if (_deliveryStatus == status) return;
+    _deliveryStatus = status;
+    _deliveryStatusController.add(status);
   }
 
   static Future<void> _recoverAndFlush() {

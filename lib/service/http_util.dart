@@ -10,6 +10,7 @@ import 'dead_letter_summary.dart';
 import 'api_diagnostics.dart';
 import 'installation_auth.dart';
 import 'log_delivery_response.dart';
+import 'log_delivery_status.dart';
 import 'quota_loss_summary.dart';
 import '../util/uuid_util.dart';
 
@@ -32,9 +33,12 @@ class HttpUtil {
   static bool _logSchedulingEnabled = true;
   static bool _isIsolatingRejectedBatch = false;
   static InstallationAuthManager? _authManager;
-  static Future<bool> Function()? _beforeLogFlush;
+  static Future<LogDeliveryState> Function()? _beforeLogFlush;
   static void Function()? _onLogDeviceMissing;
+  static void Function(LogDeliveryStatus status)? _onLogDeliveryStatus;
   static void Function(String message)? _apiLog;
+  static LogDeliveryState _currentDeliveryState = LogDeliveryState.ready;
+  static DateTime? _currentNextRetryAt;
   static const int _maxBackoffSeconds = 60; // Max exponential backoff
   static const int _maxSupportedLogBatchSize = 50;
   static const Duration _requestTimeout = Duration(seconds: 15);
@@ -64,6 +68,10 @@ class HttpUtil {
     await authManager.ensureAuthenticated();
   }
 
+  static void reportDeliveryState(LogDeliveryState state) {
+    _emitDeliveryStatus(state);
+  }
+
   /// Initialize Hive
   static Future<void> init({
     required InstallationAuthManager authManager,
@@ -73,8 +81,9 @@ class HttpUtil {
     String? logBatchUrl,
     required String ingestionDiagnosticsUrl,
     required String logDeliveryScope,
-    Future<bool> Function()? beforeLogFlush,
+    Future<LogDeliveryState> Function()? beforeLogFlush,
     void Function()? onLogDeviceMissing,
+    void Function(LogDeliveryStatus status)? onLogDeliveryStatus,
     void Function(String message)? apiLog,
   }) async {
     if (logBatchSize <= 0) {
@@ -109,6 +118,7 @@ class HttpUtil {
     _authManager = authManager;
     _beforeLogFlush = beforeLogFlush;
     _onLogDeviceMissing = onLogDeviceMissing;
+    _onLogDeliveryStatus = onLogDeliveryStatus;
     _apiLog = apiLog;
     _logBatchSize = logBatchSize;
     _logFlushInterval = logFlushInterval;
@@ -123,6 +133,7 @@ class HttpUtil {
         (_pendingLogsBox?.isOpen ?? false) &&
         (_logDeliveryStateBox?.isOpen ?? false)) {
       await _prepareDeliveryState();
+      await _emitPersistedDeliveryState();
       _scheduleLogFlush();
       return;
     }
@@ -157,7 +168,22 @@ class HttpUtil {
     _pendingLogsBox = await Hive.openBox<dynamic>('pending_logs');
     _logDeliveryStateBox = await Hive.openBox<dynamic>('log_delivery_state');
     await _prepareDeliveryState();
+    await _emitPersistedDeliveryState();
     _scheduleLogFlush();
+  }
+
+  static Future<void> _emitPersistedDeliveryState() async {
+    final pause = await _deliveryPause();
+    if (pause == null) {
+      _emitDeliveryStatus(LogDeliveryState.ready);
+      return;
+    }
+    _emitDeliveryStatus(
+      pause.reason == _dailyLimitPauseReason
+          ? LogDeliveryState.dailyLimitReached
+          : LogDeliveryState.rateLimited,
+      nextRetryAt: pause.retryAt,
+    );
   }
 
   static Future<void> _prepareDeliveryState() async {
@@ -193,6 +219,10 @@ class HttpUtil {
       await _recordQuotaEviction();
     }
     await box.add(Map<String, dynamic>.from(body));
+    _emitDeliveryStatus(
+      _currentDeliveryState,
+      nextRetryAt: _currentNextRetryAt,
+    );
 
     if (box.length >= _logBatchSize) {
       unawaited(flushLogs());
@@ -237,24 +267,35 @@ class HttpUtil {
     final url = _logBatchUrl;
     if (box == null || !box.isOpen || box.isEmpty || url == null) return;
 
-    final pauseRemaining = await _deliveryPauseRemaining();
-    if (pauseRemaining != null) {
-      _scheduleLogFlush(pauseRemaining);
+    final pause = await _deliveryPause();
+    if (pause != null) {
+      _emitDeliveryStatus(
+        pause.reason == _dailyLimitPauseReason
+            ? LogDeliveryState.dailyLimitReached
+            : LogDeliveryState.rateLimited,
+        nextRetryAt: pause.retryAt,
+      );
+      _scheduleLogFlush(pause.remaining);
       return;
     }
 
     final beforeFlush = _beforeLogFlush;
     if (beforeFlush != null) {
       try {
-        if (!await beforeFlush()) {
+        final readiness = await beforeFlush();
+        if (readiness != LogDeliveryState.ready) {
+          _emitDeliveryStatus(readiness);
           _scheduleLogRetry();
           return;
         }
       } catch (_) {
+        _emitDeliveryStatus(LogDeliveryState.offline);
         _scheduleLogRetry();
         return;
       }
     }
+
+    _emitDeliveryStatus(LogDeliveryState.delivering);
 
     while (box.isNotEmpty) {
       final batchSize = _isIsolatingRejectedBatch ? 1 : _logBatchSize;
@@ -304,6 +345,12 @@ class HttpUtil {
                 : _rateLimitPauseReason,
             usageDate: deliveryResponse.usageDate,
           );
+          _emitDeliveryStatus(
+            deliveryResponse.kind == LogDeliveryResponseKind.dailyLimit
+                ? LogDeliveryState.dailyLimitReached
+                : LogDeliveryState.rateLimited,
+            nextRetryAt: retryAt,
+          );
           _logFlushFailureCount = 0;
           _scheduleLogFlush(retryAt.difference(DateTime.now().toUtc()));
           return;
@@ -321,23 +368,34 @@ class HttpUtil {
                 : 'validation_rejected',
           );
           await box.deleteAll(keys);
+          _emitDeliveryStatus(LogDeliveryState.invalidEvent);
           _isIsolatingRejectedBatch = false;
           _logFlushFailureCount = 0;
           continue;
         }
+        if (deliveryResponse.kind ==
+            LogDeliveryResponseKind.authenticationRequired) {
+          _emitDeliveryStatus(LogDeliveryState.authenticationRequired);
+          _scheduleLogRetry();
+          return;
+        }
         if (deliveryResponse.kind != LogDeliveryResponseKind.success) {
+          _emitDeliveryStatus(LogDeliveryState.offline);
           _scheduleLogRetry();
           return;
         }
       } catch (_) {
+        _emitDeliveryStatus(LogDeliveryState.offline);
         _scheduleLogRetry();
         return;
       }
 
       _logFlushFailureCount = 0;
       await box.deleteAll(keys);
+      _emitDeliveryStatus(LogDeliveryState.delivering);
     }
     _isIsolatingRejectedBatch = false;
+    _emitDeliveryStatus(LogDeliveryState.ready);
   }
 
   static Future<void> _recordDeadLetter({
@@ -355,7 +413,8 @@ class HttpUtil {
     await state.put(_deadLetterSummariesKey, summaries);
   }
 
-  static Future<Duration?> _deliveryPauseRemaining() async {
+  static Future<({Duration remaining, String? reason, DateTime retryAt})?>
+  _deliveryPause() async {
     final state = _logDeliveryStateBox;
     if (state == null || !state.isOpen) return null;
 
@@ -365,13 +424,37 @@ class HttpUtil {
         : null;
     final now = DateTime.now().toUtc();
     if (retryAt != null && retryAt.isAfter(now)) {
-      return retryAt.difference(now);
+      final reason = state.get(_deliveryPauseReasonKey);
+      return (
+        remaining: retryAt.difference(now),
+        reason: reason is String ? reason : null,
+        retryAt: retryAt,
+      );
     }
 
     if (stored != null || state.containsKey(_deliveryPauseReasonKey)) {
       await state.deleteAll([_nextLogDeliveryAtKey, _deliveryPauseReasonKey]);
     }
     return null;
+  }
+
+  static void _emitDeliveryStatus(
+    LogDeliveryState deliveryState, {
+    DateTime? nextRetryAt,
+  }) {
+    _currentDeliveryState = deliveryState;
+    _currentNextRetryAt = nextRetryAt?.toUtc();
+    try {
+      _onLogDeliveryStatus?.call(
+        LogDeliveryStatus(
+          state: deliveryState,
+          queuedLogs: _pendingLogsBox?.length ?? 0,
+          nextRetryAt: _currentNextRetryAt,
+        ),
+      );
+    } catch (_) {
+      // Host diagnostics must never affect request delivery.
+    }
   }
 
   static Future<void> _pauseLogDelivery({

@@ -114,4 +114,19 @@ void main() {
       );
     }
   });
+
+  test('authentication and scope failures require host attention', () {
+    for (final statusCode in [401, 403]) {
+      final result = LogDeliveryResponse.classify(
+        http.Response('', statusCode),
+        now: now,
+      );
+
+      expect(
+        result.kind,
+        LogDeliveryResponseKind.authenticationRequired,
+        reason: 'status $statusCode',
+      );
+    }
+  });
 }
