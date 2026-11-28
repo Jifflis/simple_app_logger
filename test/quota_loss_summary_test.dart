@@ -63,4 +63,30 @@ void main() {
     expect(summaries.single.containsKey('message'), isFalse);
     expect(summaries.single['dropped_logs'], 2);
   });
+
+  test('acknowledges only a count that has not increased during reporting', () {
+    final pending = [
+      {
+        'pause_id': 'pause-1',
+        'usage_date': '2026-11-28',
+        'dropped_logs': 4,
+        'first_dropped_at': '2026-11-28T10:00:00.000Z',
+        'last_dropped_at': '2026-11-28T11:00:00.000Z',
+      },
+    ];
+
+    final staleAcknowledgement = QuotaLossSummary.acknowledge(
+      storedSummaries: pending,
+      pauseId: 'pause-1',
+      droppedLogs: 3,
+    );
+    final currentAcknowledgement = QuotaLossSummary.acknowledge(
+      storedSummaries: pending,
+      pauseId: 'pause-1',
+      droppedLogs: 4,
+    );
+
+    expect(staleAcknowledgement, hasLength(1));
+    expect(currentAcknowledgement, isEmpty);
+  });
 }

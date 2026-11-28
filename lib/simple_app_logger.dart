@@ -93,6 +93,9 @@ class SimpleAppLogger {
       logFlushInterval: flushInterval,
       maxQueuedLogs: maxQueuedLogs,
       logBatchUrl: _endpoint('/api/logs/batch'),
+      ingestionDiagnosticsUrl: _endpoint(
+        '/api/installations/ingestion-diagnostics',
+      ),
       logDeliveryScope: sha256.convert(utf8.encode(apiKey)).toString(),
       beforeLogFlush: _ensureDeliveryReady,
       onLogDeviceMissing: () => _deviceInitialized = false,
@@ -176,6 +179,11 @@ class SimpleAppLogger {
 
   static Future<void> _performRecovery() async {
     if (!await _ensureDeliveryReady()) return;
+    try {
+      await HttpUtil.reportQuotaLosses();
+    } catch (_) {
+      // Diagnostics reporting must never block ordinary log delivery.
+    }
     await HttpUtil.retryFailedRequests();
     await HttpUtil.flushLogs();
   }

@@ -190,7 +190,10 @@ users.
 4. **Complete:** Track quota-specific queue evictions with a stable pause ID and
    cumulative persisted counter. Keep at most seven privacy-safe summaries so
    several offline quota days do not overwrite one another.
-5. Add idempotent, privacy-safe installation loss reporting.
+5. **Complete:** Add idempotent, privacy-safe installation loss reporting.
+   Reports use installation authentication only, stay outside the failed-request
+   and log queues, and clear locally only after a current cumulative count is
+   acknowledged.
 6. Add bounded dead-letter handling for permanent validation failures.
 7. Add the optional public delivery-state diagnostics API.
 8. Release the compatible SDK before API daily-limit enforcement is enabled.

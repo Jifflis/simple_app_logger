@@ -42,6 +42,24 @@ class QuotaLossSummary {
     return summaries;
   }
 
+  static List<Map<String, dynamic>> pendingSummaries(Object? stored) =>
+      _normalize(stored);
+
+  static List<Map<String, dynamic>> acknowledge({
+    required Object? storedSummaries,
+    required String pauseId,
+    required int droppedLogs,
+  }) {
+    final summaries = _normalize(storedSummaries);
+    summaries.removeWhere((summary) {
+      final localCount = summary['dropped_logs'];
+      return summary['pause_id'] == pauseId &&
+          localCount is int &&
+          localCount <= droppedLogs;
+    });
+    return summaries;
+  }
+
   static List<Map<String, dynamic>> _normalize(Object? stored) {
     if (stored is! List) return [];
     return stored

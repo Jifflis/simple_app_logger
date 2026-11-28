@@ -19,9 +19,11 @@ class HttpUtil {
   static Future<void>? _initialization;
   static bool _isResending = false;
   static Future<void>? _logFlush;
+  static Future<void>? _quotaLossReport;
   static Timer? _logFlushTimer;
   static String? _logBatchUrl;
   static String? _logDeliveryScope;
+  static String? _ingestionDiagnosticsUrl;
   static int _logBatchSize = 25;
   static int _maxQueuedLogs = 1000;
   static Duration _logFlushInterval = const Duration(seconds: 5);
@@ -66,6 +68,7 @@ class HttpUtil {
     Duration logFlushInterval = const Duration(seconds: 5),
     int maxQueuedLogs = 1000,
     String? logBatchUrl,
+    required String ingestionDiagnosticsUrl,
     required String logDeliveryScope,
     Future<bool> Function()? beforeLogFlush,
     void Function()? onLogDeviceMissing,
@@ -108,6 +111,7 @@ class HttpUtil {
     _logFlushInterval = logFlushInterval;
     _maxQueuedLogs = maxQueuedLogs;
     _logBatchUrl = logBatchUrl ?? _logBatchUrl;
+    _ingestionDiagnosticsUrl = ingestionDiagnosticsUrl;
     _logDeliveryScope = logDeliveryScope;
     _logSchedulingEnabled = true;
 
@@ -370,6 +374,66 @@ class HttpUtil {
       occurredAt: DateTime.now().toUtc(),
     );
     await state.put(_quotaLossSummariesKey, summaries);
+  }
+
+  static Future<void> reportQuotaLosses() {
+    final inProgress = _quotaLossReport;
+    if (inProgress != null) return inProgress;
+
+    final report = _reportQuotaLosses();
+    _quotaLossReport = report;
+    return report.whenComplete(() => _quotaLossReport = null);
+  }
+
+  static Future<void> _reportQuotaLosses() async {
+    final state = _logDeliveryStateBox;
+    final url = _ingestionDiagnosticsUrl;
+    if (state == null ||
+        !state.isOpen ||
+        url == null ||
+        !(_authManager?.usesInstallationToken ?? false)) {
+      return;
+    }
+
+    final pending = QuotaLossSummary.pendingSummaries(
+      state.get(_quotaLossSummariesKey),
+    );
+    for (final summary in pending) {
+      late final http.Response response;
+      try {
+        response = await _sendRequest(method: 'POST', url: url, body: summary);
+      } catch (_) {
+        return;
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) return;
+
+      Map<String, dynamic> acknowledgement;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map) return;
+        acknowledgement = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        return;
+      }
+      final pauseId = acknowledgement['pause_id'];
+      final droppedLogs = acknowledgement['dropped_logs'];
+      if (acknowledgement['acknowledged'] != true ||
+          pauseId != summary['pause_id'] ||
+          droppedLogs is! int) {
+        return;
+      }
+
+      final remaining = QuotaLossSummary.acknowledge(
+        storedSummaries: state.get(_quotaLossSummariesKey),
+        pauseId: pauseId as String,
+        droppedLogs: droppedLogs,
+      );
+      if (remaining.isEmpty) {
+        await state.delete(_quotaLossSummariesKey);
+      } else {
+        await state.put(_quotaLossSummariesKey, remaining);
+      }
+    }
   }
 
   static void _scheduleLogRetry() {
