@@ -1,7 +1,7 @@
 # Daily log ingestion quotas
 
-**Status:** In progress
-**Last reviewed:** 2026-11-28
+**Status:** Release candidate
+**Last reviewed:** 2026-11-29
 **Companion API specification:**
 `app_logger_api/docs/features/retention-price-plans.md`
 
@@ -227,7 +227,10 @@ users.
    individually rejected event, and retain at most 25 payload-free summaries.
 7. **Complete:** Add the optional public delivery-state diagnostics API with a
    current snapshot and broadcast change stream.
-8. Release the compatible SDK before API daily-limit enforcement is enabled.
+8. **Prepared:** Version `0.1.0`, changelog, public quota documentation, and a
+   release checklist are ready. Publishing remains blocked until the package
+   license is selected and the release is explicitly approved. Release the
+   compatible SDK before API daily-limit enforcement is enabled.
 9. Consider adaptive prefix batching only after the basic pause behavior is
    proven in production.
 

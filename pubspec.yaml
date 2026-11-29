@@ -1,6 +1,6 @@
 name: simple_app_logger
 description: Durable, batched application logging with offline delivery and installation authentication for Flutter.
-version: 0.0.2
+version: 0.1.0
 homepage: https://github.com/Jifflis/simple_app_logger
 repository: https://github.com/Jifflis/simple_app_logger
 

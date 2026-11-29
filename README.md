@@ -33,7 +33,7 @@ import 'package:simple_app_logger/simple_app_logger.dart';
 ## Backend requirements
 
 This package sends data to the App Logger API at
-`https://api.id-makers.com`. Before initializing the package, create a project
+`https://api.app-logger.com`. Before initializing the package, create a project
 API key in the App Logger dashboard.
 
 For access to every SDK feature, the bootstrap API key needs these scopes:
@@ -230,6 +230,28 @@ The batch endpoint receives:
 
 The backend treats `id` as a project-scoped idempotency key, so retrying an
 acknowledged event does not create a duplicate log.
+
+### Delivery status and daily quotas
+
+The API may pause delivery after a project reaches its daily accepted-log
+limit. Queued logs remain on the device and retry after the server-provided UTC
+reset, subject to `maxQueuedLogs`. Applications can optionally observe a
+privacy-safe delivery snapshot and change stream:
+
+```dart
+final current = SimpleAppLogger.deliveryStatus;
+final subscription = SimpleAppLogger.deliveryStates.listen((status) {
+  if (status.state == LogDeliveryState.dailyLimitReached) {
+    showQuotaNotice(status.queuedLogs, status.nextRetryAt);
+  }
+});
+```
+
+`LogDeliveryStatus` exposes only the coarse state, queued-log count, and an
+optional retry time. It never exposes log contents or credentials. Ordinary
+rate limits and the API emergency ceiling use `rateLimited`; only
+`daily_log_limit_exceeded` enters `dailyLimitReached` and contributes to
+quota-pause loss diagnostics.
 
 ## Authentication
 

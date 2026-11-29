@@ -3,5 +3,6 @@
 .github/
 .idea/
 build/
+docs/
 *.iml
 **/.DS_Store
