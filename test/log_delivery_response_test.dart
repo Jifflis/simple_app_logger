@@ -63,6 +63,23 @@ void main() {
     expect(result.retryAt, now.add(const Duration(seconds: 15)));
   });
 
+  test('emergency daily ceiling remains a non-plan rate limit', () {
+    final result = LogDeliveryResponse.classify(
+      http.Response(
+        jsonEncode({
+          'error_code': 'emergency_ingestion_limit_exceeded',
+          'retry_after': 21600,
+        }),
+        429,
+      ),
+      now: now,
+    );
+
+    expect(result.kind, LogDeliveryResponseKind.rateLimited);
+    expect(result.retryAt, now.add(const Duration(hours: 6)));
+    expect(result.usageDate, isNull);
+  });
+
   test('malformed rate limit remains retryable without inventing a reset', () {
     final result = LogDeliveryResponse.classify(
       http.Response('not-json', 429, headers: {'retry-after': '-1'}),

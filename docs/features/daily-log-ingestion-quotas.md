@@ -46,12 +46,20 @@ delivery decision:
 | `404` missing device | Reinitialize the device and retry once with the same event IDs |
 | `409` idempotency race | Retain and retry with bounded exponential backoff |
 | `429 daily_log_limit_exceeded` | Retain logs and pause until the server-provided reset |
-| Other `429` | Retain logs and honor `Retry-After` for the shorter rate-limit window |
+| `429 emergency_ingestion_limit_exceeded` | Retain logs and honor `Retry-After`; treat it as abuse protection, not a plan-quota pause |
+| Other `429` | Retain logs and honor `Retry-After` for the rate-limit window |
 | `5xx`, timeout, network error | Retain and use capped exponential backoff |
 
 Unknown or malformed error responses fail safely as retryable unless the HTTP
 status is a clearly permanent request error. Never delete a batch merely
 because an error body cannot be parsed.
+
+The API's emergency daily ceiling is independent of a plan's accepted-log
+allowance. The SDK therefore classifies
+`emergency_ingestion_limit_exceeded` as `rateLimited`, does not store a quota
+usage date or quota pause ID, and does not attribute queue eviction to a
+customer quota incident. Its server-provided retry time may still extend to the
+next UTC midnight.
 
 ## Daily-limit handling
 
@@ -229,7 +237,8 @@ users.
 - Daily-limit `429` retains all keys, persists the pause, and makes no request
   before the eligible time.
 - Restarting the SDK preserves the quota pause.
-- Minute-rate `429` and daily-limit `429` use distinct schedules.
+- Minute-rate, emergency-ceiling, and plan daily-limit `429` responses retain
+  logs; only the plan daily-limit response creates quota pause metadata.
 - Valid and malformed `Retry-After` and `resets_at` values fail safely.
 - A positive remaining allowance can resize a batch without changing IDs.
 - `409`, `5xx`, timeout, and offline states retain logs and back off.
