@@ -18,13 +18,28 @@ automatic retries, and short-lived installation authentication.
 
 ## Installation
 
-Add the package to your Flutter project:
+For a release available on pub.dev, add the package to your Flutter project.
 
 ```bash
 flutter pub add simple_app_logger
 ```
 
-Then import it:
+To use a specific Git revision, add this to your app's `pubspec.yaml` and run
+`flutter pub get`. Replace `your-tag-or-commit` with a release tag or commit
+available in the repository.
+
+```yaml
+dependencies:
+  simple_app_logger:
+    git:
+      url: https://github.com/Jifflis/simple_app_logger.git
+      ref: your-tag-or-commit
+```
+
+The package declares Dart `^3.9.2`. Use a Flutter SDK whose bundled Dart
+version and platform toolchains satisfy the package and its dependencies.
+
+Import the public entry point.
 
 ```dart
 import 'package:simple_app_logger/simple_app_logger.dart';
@@ -36,7 +51,9 @@ This package sends data to the App Logger API at
 `https://api.app-logger.com`. Before initializing the package, create a project
 API key in the App Logger dashboard.
 
-For access to every SDK feature, the bootstrap API key needs these scopes:
+In installation-auth mode the SDK requests a fixed set of installation
+scopes. The bootstrap key must grant `installations:issue` and all five
+scopes in that request, even if your app calls only the logging methods.
 
 - `installations:issue`
 - `devices:write`
@@ -45,10 +62,9 @@ For access to every SDK feature, the bootstrap API key needs these scopes:
 - `custom_fields:write`
 - `push_tokens:write`
 
-Use the smallest scope set that covers the methods your application calls.
-Basic device initialization and logging require `installations:issue`,
-`devices:write`, and `logs:write` on platforms using installation
-authentication.
+In direct API-key mode, use `devices:write` for automatic device registration
+and `logs:write` for logs. Add the scope for each optional operation you use,
+as shown in the API reference. Direct mode does not need `installations:issue`.
 
 > An API key bundled with a distributed application can be extracted. Use a
 > restricted bootstrap key, configure backend rate limits, and revoke a key if
@@ -77,10 +93,12 @@ Future<void> main() async {
 
 Initialization prepares local storage first. Authentication and delivery
 continue in the background, so an offline application can begin capturing logs
-immediately. Calls made before `SimpleAppLogger.init()` completes are safely
-ignored.
+once initialization completes. Call the SDK after awaiting `init()`.
+Logging and mutation methods invoked while the SDK is inactive return without
+sending. `shouldReview()` returns `false` while inactive, and `getInstanceId()`
+requires initialized preferences.
 
-When the first queued log is delivered, the logger registers the device with
+Before sending queued logs, the logger registers the device with
 its platform model, application version, and device/OS version. The application
 version comes from `package_info_plus` and includes the build number when one is
 available (for example, `2.4.1+38`) unless `appVersion` is supplied to
@@ -96,8 +114,9 @@ cd example
 flutter run --dart-define=APP_LOGGER_API_KEY=your-project-api-key
 ```
 
-The sample provides controls for every public SDK operation and can be used to
-observe batching and offline recovery interactively.
+The sample provides controls for logging, flushing, device updates, custom
+fields, push tokens, and review status. Use it to observe delivery and offline
+recovery interactively.
 
 ## Configuration
 
@@ -116,17 +135,44 @@ await SimpleAppLogger.init(
 | --- | --- | --- |
 | `key` | Required | Project API key used for bootstrap or direct authentication. |
 | `batchSize` | `25` | Logs per request. Must be between 1 and 50. |
-| `flushInterval` | 5 seconds | Maximum delay before a non-empty log queue is flushed. |
+| `flushInterval` | 5 seconds | Positive delay used to schedule an ordinary flush. Network, authentication, and server pauses can extend delivery time. |
 | `maxQueuedLogs` | `1000` | Maximum locally queued logs. Must be at least `batchSize`. |
 | `appVersion` | Detected automatically | Version and build number used for installation registration and `X-App-Version`. |
 | `useInstallationAuth` | `true` | Enables installation tokens on supported platforms. |
-| `captureUnhandledError` | `false` | Captures unhandled Flutter and root-isolate errors. |
+| `captureUnhandledError` | `false` | Captures Flutter framework errors and uncaught root-isolate Dart errors. |
+| `apiLog` | `null` | Optional callback for formatted HTTP request and response diagnostics. |
 
 Set `appVersion` explicitly when tests, custom build systems, or the backend
 version allowlist require a specific value. Valid backend versions contain
 letters, numbers, `.`, `_`, `+`, or `-` and are at most 50 characters.
 When overriding a release version, include its build number explicitly, such
 as `appVersion: '2.4.1+38'`.
+
+## Public API reference
+
+All entries below are static members of `SimpleAppLogger`, exported through
+`package:simple_app_logger/simple_app_logger.dart`. HTTP success and local
+completion are distinct. A `Future<void>` from a log or metadata method
+provides no server receipt or delivery ID.
+
+| Member | Result and behavior | Scope used by API calls |
+| --- | --- | --- |
+| `init({required String key, ...})` | `Future<void>`. Opens scoped storage and starts background recovery. See [configuration](#configuration). | `installations:issue` for installation registration and `devices:write` for device initialization. |
+| `info(String message, {String tag = ''})` | `Future<void>`. Queues an informational event. | `logs:write` |
+| `warning(String message, {String tag = ''})` | `Future<void>`. Queues a warning event. | `logs:write` |
+| `error(String message, {String tag = ''})` | `Future<void>`. Queues an error event. | `logs:write` |
+| `recordUnhandledError(Object error, StackTrace stack, {String tag = 'zone_crash'})` | `Future<void>`. Queues the error and stack as an error event. | `logs:write` |
+| `getInstanceId()` | `String`. Reads or creates the local installation identifier after initialization. | None |
+| `updateDevice(Map<String, dynamic> body)` | `Future<void>`. Attempts an update for this installation's device. | `devices:write` |
+| `upsertPushToken({required String token})` | `Future<void>`. Registers or updates a push-provider token for this installation. | `push_tokens:write` |
+| `setCustomField({required String fieldName, required String value, String type = 'text'})` | `Future<void>`. Sets a custom-field value for this installation. | `custom_fields:write` |
+| `shouldReview()` | `Future<bool>`. Consumes a matching review marker and returns whether the API found one. | `instances:write` |
+| `flush()` | `Future<void>`. Attempts pending work for the active destination. | Scopes required by pending requests. |
+| `dispose()` | `Future<void>`. Stops background work, attempts a final log flush, and closes this SDK's storage handles. | Scopes required by the final flush. |
+| `deliveryStatus` | `LogDeliveryStatus`. Reads the latest local delivery snapshot. | None |
+| `deliveryStates` | `Stream<LogDeliveryStatus>`. Broadcasts changes. Read `deliveryStatus` separately for the current value. | None |
+| `isInit` | `bool`. Reports whether the SDK is initialized. Local readiness does not establish connectivity or server authorization. | None |
+| `apiKey` | `String`. The key assigned during initialization. Configure it through `init()`. Keep this value out of app logs and support tickets. | None |
 
 ## Logging
 
@@ -145,11 +191,12 @@ await SimpleAppLogger.error(
 ```
 
 Every log contains a unique event ID, the persistent application instance ID,
-the UTC event time, message, level, and optional tag.
+the UTC event time, message, level, and optional tag. Use a non-empty message
+and a tag of at most 100 characters. Retries keep the original event ID.
 
-Awaiting a logging method confirms that the entry has been handled by the local
-logger. It does not mean the backend has already received it. Use `flush()`
-when delivery must be attempted immediately.
+Await a logging method to finish enqueueing while the SDK is active. Use
+`flush()` for an immediate delivery attempt. For confirmation that an event
+reached the API, check the dashboard.
 
 ### Unhandled errors
 
@@ -163,11 +210,18 @@ await SimpleAppLogger.init(
 );
 ```
 
-Automatically captured events use the normalized tags `unhandled_error` and
-`uncaught_crash`. Error zones must wrap `main()`, so forward zone errors to the
-logger explicitly with the `zone_crash` tag:
+Framework errors use `unhandled_error`. Uncaught root-isolate Dart errors
+use `uncaught_crash`. Forward errors from an application-owned zone with
+`recordUnhandledError(error, stack)`, which defaults to `zone_crash`.
+Use these tags for the dashboard's **Unhandled errors** filter. The method
+also accepts a custom tag if the report belongs in a different category.
 
 ```dart
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:simple_app_logger/simple_app_logger.dart';
+
 void main() {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
@@ -204,8 +258,11 @@ Delivery follows this order:
 4. Send queued logs in batches.
 5. Delete only batches acknowledged with a successful response.
 
-Network exceptions, timeouts, and unsuccessful batch responses leave logs in
-the queue. Retries use capped exponential backoff.
+Network exceptions, timeouts, and retryable responses leave logs in the queue.
+Retries use capped exponential backoff. For a batch rejected with HTTP 400 or
+413, the SDK retries one event at a time. It removes permanently rejected
+entries from the active queue and records a bounded local summary with the
+event ID, reason, and time.
 
 If `maxQueuedLogs` is reached, the oldest logs are permanently removed before
 newer logs are added. This keeps storage bounded and favors recent events.
@@ -242,18 +299,24 @@ must be delivered.
 
 ### Delivery status and daily quotas
 
-The API may pause delivery after a project reaches its daily accepted-log
-limit. Queued logs remain on the device and retry after the server-provided UTC
-reset, subject to `maxQueuedLogs`. Applications can optionally observe a
-privacy-safe delivery snapshot and change stream:
+The API can pause delivery when a batch exceeds the project's remaining daily
+allowance. The SDK prefers a valid `Retry-After` header, then the server's
+`resets_at` timestamp, then `retry_after` from the response body. The API sends
+the reset as a UTC instant for the project's quota window. The SDK saves the
+pause across restarts and keeps queued logs subject to `maxQueuedLogs`.
+
+Read the current snapshot and subscribe to changes.
 
 ```dart
 final current = SimpleAppLogger.deliveryStatus;
 final subscription = SimpleAppLogger.deliveryStates.listen((status) {
   if (status.state == LogDeliveryState.dailyLimitReached) {
-    showQuotaNotice(status.queuedLogs, status.nextRetryAt);
+    showQuotaNotice(status.queuedLogs, status.nextRetryAt?.toLocal());
   }
 });
+
+// Cancel the subscription when the host widget or service closes.
+await subscription.cancel();
 ```
 
 `LogDeliveryStatus` exposes only the coarse state, queued-log count, and an
@@ -261,6 +324,30 @@ optional retry time. It never exposes log contents or credentials. Ordinary
 rate limits and the API emergency ceiling use `rateLimited`; only
 `daily_log_limit_exceeded` enters `dailyLimitReached` and contributes to
 quota-pause loss diagnostics.
+
+| Delivery state | Meaning |
+| --- | --- |
+| `ready` | No delivery pause or failure is currently reported. This can be the initial state. |
+| `delivering` | A flush is sending or draining queued logs. |
+| `rateLimited` | The server asked the SDK to pause for an ordinary rate limit or emergency ingestion ceiling. |
+| `dailyLimitReached` | The server paused the batch because it would exceed the plan's daily log allowance. |
+| `authenticationRequired` | The SDK cannot deliver with the current credentials or authorization. |
+| `invalidEvent` | The server permanently rejected an event. The SDK records a local dead-letter summary and removes the event from delivery. |
+| `offline` | Delivery is temporarily unavailable. Network and retryable API errors can both produce this state. |
+
+`queuedLogs` is the current scope's local log count and excludes queued
+metadata requests. `nextRetryAt` is optional. Convert it to local time before
+displaying it. A scheduled retry is a best-effort wake-up and depends on app
+execution and connectivity.
+
+### Quota loss diagnostics
+
+During a daily-plan pause the SDK tracks evictions caused by a full local
+queue. Compatible installation-auth clients can send a cumulative report with
+a pause ID, quota date, dropped count, and first and last drop timestamps.
+The report excludes the dropped messages. A server rejection can delay
+delivery without losing logs. Confirmed drops are a lower bound because
+installations can go offline or lose local storage before reporting.
 
 ## Authentication
 
@@ -297,10 +384,10 @@ await SimpleAppLogger.init(
 
 ### Android
 
-Secure token storage requires Android API level 18 or later. Avoid restoring
-secure-storage shared preferences from Android backup because restored values
-may not match the device KeyStore key. Follow the `flutter_secure_storage`
-Android backup guidance in the host application.
+Use the Android minimum SDK and build toolchain required by your resolved
+Flutter plugins. Avoid restoring secure-storage shared preferences from Android
+backup because restored values may not match the device Keystore key. Follow
+the `flutter_secure_storage` Android backup guidance in the host application.
 
 ### iOS
 
@@ -310,10 +397,10 @@ is required.
 ### macOS
 
 No Keychain Sharing entitlement is required with the default configuration.
-Installation credentials are stored in the app's private Keychain. Only enable
-Keychain Sharing when your application explicitly configures a shared Keychain
-access group; doing so requires signing with an Apple development or
-distribution certificate.
+Installation credentials are stored in the app's private Keychain. A sandboxed
+macOS app needs outbound network access to reach App Logger. Enable Keychain
+Sharing only for an explicitly configured shared access group, which requires
+signing with an Apple development or distribution certificate.
 
 If Keychain persistence is unavailable at runtime, the current process can use
 an in-memory token, but it may register again after restart.
@@ -340,7 +427,12 @@ The package automatically registers the persistent `instance_id`, reported
 device identifier when available, device name and model, platform, application
 version, and UTC initialization time.
 
-Retrieve the current instance ID with:
+The reported device identifier can be unavailable. On web the SDK relies on
+its own installation ID. The installation ID is generated locally and kept in
+app preferences. Clearing that storage can replace the ID. An installation ID
+can be sent to separate projects, where the API scopes the device record.
+
+Call `getInstanceId()` after `init()`.
 
 ```dart
 final instanceId = SimpleAppLogger.getInstanceId();
@@ -357,7 +449,10 @@ await SimpleAppLogger.updateDevice({
 ```
 
 Supported backend fields include `device_id`, `name`, `model`, `platform`,
-`language`, and `app_version`.
+`language`, `app_version`, and `device_version`. The SDK sends the map to
+`PUT /api/devices/{instance_id}`. Updating `app_version` here changes stored
+device metadata. To change the version used in installation authentication,
+supply `appVersion` to `init()`.
 
 ## Push tokens
 
@@ -367,7 +462,9 @@ await SimpleAppLogger.upsertPushToken(
 );
 ```
 
-Call this again whenever the push provider rotates the token.
+Call this again whenever the push provider rotates the token. The SDK sends
+the token, platform, and installation ID to `POST /api/pushTokens`. The host
+app obtains the token and manages notification permissions and handling.
 
 ## Custom fields
 
@@ -384,8 +481,11 @@ await SimpleAppLogger.setCustomField(
 );
 ```
 
-Supported types depend on the backend. Current values include `text`,
-`number`, `date`, `email`, and `boolean`.
+Use `text`, `number`, `date`, `email`, or `boolean` for `type`. Pass
+`value` as a string even for numbers and booleans. The API creates a field
+definition for a new name and stores the value on the current installation.
+Later calls update the value and keep the existing definition's type. The
+device must already be registered in the project.
 
 ## Review status
 
@@ -397,8 +497,11 @@ if (shouldPromptForReview) {
 }
 ```
 
-This returns `false` when the logger is not initialized, the backend has no
-matching record, authentication fails, or the request cannot complete.
+`shouldReview()` calls `GET /api/instances/{instance_id}`. When the API finds
+a pending review marker, it deletes that marker and returns `Record found`.
+The SDK then returns `true`. Call it when the host app is ready to act on a
+one-time prompt. It returns `false` for a missing marker, inactive SDK,
+authorization error, or failed request.
 
 ## Flush and lifecycle handling
 
@@ -418,7 +521,10 @@ class LoggerLifecycleObserver extends WidgetsBindingObserver {
 ```
 
 `flush()` attempts authentication, device initialization, failed-request
-delivery, and log delivery. If the device is offline, data remains persisted.
+delivery, and log delivery. A flush can finish with logs still queued because
+the app is offline, the server requested a pause, or background execution
+ended. Standard SDK calls do not guarantee delivery before the OS terminates
+the app.
 
 Call `dispose()` only when the logger will no longer be used in the process:
 
@@ -427,8 +533,9 @@ await SimpleAppLogger.dispose();
 ```
 
 Disposal cancels connectivity monitoring, attempts a final flush, stops batch
-timers, and closes the authentication HTTP client. Calls after disposal are
-ignored until the package is initialized again.
+timers, restores previously installed error handlers, and closes the
+authentication HTTP client and this SDK's queue boxes. Unsent entries remain
+on disk in their current scope. To resume logging, await `init()` again.
 
 ## Failure behavior
 
@@ -442,6 +549,28 @@ ignored until the package is initialized again.
 | Network timeout or server error | Data stays queued and retries with backoff. |
 | Queue reaches `maxQueuedLogs` | Oldest logs are discarded as new logs arrive. |
 | Invalid logger configuration | `init()` throws an `ArgumentError`. |
+
+### Metadata write failures
+
+`updateDevice()`, `upsertPushToken()`, and `setCustomField()` attempt a write
+immediately. Network failures and transient responses can enter a separate
+persistent failed-request queue that recovery replays before queued logs.
+Initial HTTP 4xx responses are not placed in that queue. These methods return
+`Future<void>`, so use API diagnostics or verify the data in the dashboard
+when you need to diagnose a rejected write. In particular, a device update
+issued before device registration may need to be sent again.
+
+### Data handling and diagnostics
+
+The SDK stores pending log messages and failed-request bodies locally. Pass
+only the data needed for diagnosis. Avoid passwords, tokens, and sensitive
+personal data in log messages, stack traces, and custom field values. The
+installation token uses the platform's secure storage on supported platforms.
+
+`apiLog` formats request and response diagnostics and redacts recognized
+credential keys. Message text, identifiers, and other payload data can still
+appear in diagnostic output. Keep the callback scoped to a trusted diagnostic
+channel and leave it unset in ordinary production builds.
 
 ## Recommended production configuration
 
@@ -473,8 +602,9 @@ Confirm that:
 
 ### Installation registration returns `403`
 
-The bootstrap key is missing `installations:issue` or one of the requested
-ingestion scopes.
+Check the bootstrap key's `installations:issue` scope and all five
+installation scopes listed under [backend requirements](#backend-requirements).
+Some scope or version validation failures return HTTP 400.
 
 ### Installation registration returns `409`
 
