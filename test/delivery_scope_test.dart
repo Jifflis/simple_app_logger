@@ -8,12 +8,82 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:simple_app_logger/service/http_util.dart';
 import 'package:simple_app_logger/service/installation_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:simple_app_logger/simple_app_logger.dart';
+import 'package:simple_app_logger/util/prefs.dart';
 
 const _base = 'https://example.test';
 const _batchUrl = '$_base/api/logs/batch';
 const _writeUrl = '$_base/api/devices/update';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('sends SDK actions using the existing ingestion field', () async {
+    final storage = await Directory.systemTemp.createTemp('logger-actions-');
+    addTearDown(() async {
+      SimpleAppLogger.isInit = false;
+      await HttpUtil.dispose(flush: false);
+      await Hive.close();
+      await storage.delete(recursive: true);
+    });
+    SharedPreferences.setMockInitialValues({
+      'simple_logger_instanceId': 'demo',
+    });
+    await PrefsUtil.init();
+
+    final actions = <String>[];
+    await http.runWithClient(
+      () async {
+        await HttpUtil.init(
+          authManager: InstallationAuthManager(
+            apiKey: 'project-key',
+            baseUrl: _base,
+            installationId: 'demo',
+            platform: 'android',
+            appVersion: '1.0.0',
+            useInstallationAuth: false,
+          ),
+          ingestionDiagnosticsUrl:
+              '$_base/api/installations/ingestion-diagnostics',
+          logBatchUrl: _batchUrl,
+          storagePath: storage.path,
+        );
+        SimpleAppLogger.isInit = true;
+        await SimpleAppLogger.info('Checkout started', action: 'checkout');
+        await SimpleAppLogger.warning('Slow response', action: 'checkout_slow');
+        await SimpleAppLogger.error('Payment failed', action: 'payment');
+        await SimpleAppLogger.recordUnhandledError(
+          StateError('Test error'),
+          StackTrace.empty,
+          action: 'uncaught_crash',
+        );
+        await SimpleAppLogger.recordUnhandledError(
+          StateError('Zone error'),
+          StackTrace.empty,
+        );
+        await SimpleAppLogger.info('No action attached');
+        await HttpUtil.flushLogs();
+      },
+      () => MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        actions.addAll(
+          (body['logs'] as List).map((event) => event['tag'] as String),
+        );
+        return http.Response('{}', 201);
+      }),
+    );
+
+    expect(actions, [
+      'checkout',
+      'checkout_slow',
+      'payment',
+      'uncaught_crash',
+      'zone_crash',
+      '',
+    ]);
+  });
+
   test(
     'keeps pending logs and failed requests in their original scope',
     () async {

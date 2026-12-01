@@ -6,14 +6,14 @@ automatic retries, and short-lived installation authentication.
 
 ## Features
 
-- Information, warning, and error logs with optional tags.
+- Information, warning, and error logs with optional actions.
 - Durable log queue backed by Hive.
 - Size-based and time-based batch delivery.
 - Automatic retry after network and server failures.
 - Automatic recovery when connectivity returns.
 - Short-lived installation tokens on Android, iOS, macOS, and Windows.
 - Secure installation-token storage.
-- Device registration, metadata updates, push tokens, and custom fields.
+- Device registration, metadata updates, and custom fields.
 - Android, iOS, macOS, Windows, Linux, and web support.
 
 ## Installation
@@ -45,14 +45,33 @@ Import the public entry point.
 import 'package:simple_app_logger/simple_app_logger.dart';
 ```
 
+## Get a project API key
+
+1. Sign in to the [App Logger dashboard](https://app.app-logger.com/) and open
+   **Projects**. Create a project if you do not have one yet.
+2. As the project owner, open **Project settings** using the gear on the project
+   card.
+3. Select **Generate token** and confirm. The dashboard calls this an **API
+   token**. Use its value as the SDK's project API key.
+4. Select **Copy token** and store the value securely before closing the dialog.
+   The full value is shown only once. **Generated tokens** shows existing
+   token records, while their full values cannot be recovered.
+5. Pass the copied value to `SimpleAppLogger.init(key: …)`. If you use
+   `String.fromEnvironment('APP_LOGGER_API_KEY')` as shown below, supply the
+   value with `--dart-define=APP_LOGGER_API_KEY=<your-key>` when building or
+   running your Flutter app.
+
+If **Generate token** is disabled because an active token already exists,
+use the saved key or coordinate a replacement through **Generated tokens**.
+Deactivating a token can interrupt delivery for apps that still use it.
+
 ## Backend requirements
 
 This package sends data to the App Logger API at
-`https://api.app-logger.com`. Before initializing the package, create a project
-API key in the App Logger dashboard.
+`https://api.app-logger.com`.
 
 In installation-auth mode the SDK requests a fixed set of installation
-scopes. The bootstrap key must grant `installations:issue` and all five
+scopes. The bootstrap key must grant `installations:issue` and all four
 scopes in that request, even if your app calls only the logging methods.
 
 - `installations:issue`
@@ -60,7 +79,6 @@ scopes in that request, even if your app calls only the logging methods.
 - `instances:write`
 - `logs:write`
 - `custom_fields:write`
-- `push_tokens:write`
 
 In direct API-key mode, use `devices:write` for automatic device registration
 and `logs:write` for logs. Add the scope for each optional operation you use,
@@ -83,7 +101,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await SimpleAppLogger.init(
-    key: 'your-project-api-key',
+    key: const String.fromEnvironment('APP_LOGGER_API_KEY'),
   );
 
   await SimpleAppLogger.info('Application started');
@@ -115,7 +133,7 @@ flutter run --dart-define=APP_LOGGER_API_KEY=your-project-api-key
 ```
 
 The sample provides controls for logging, flushing, device updates, custom
-fields, push tokens, and review status. Use it to observe delivery and offline
+fields, and review status. Use it to observe delivery and offline
 recovery interactively.
 
 ## Configuration
@@ -158,13 +176,12 @@ provides no server receipt or delivery ID.
 | Member | Result and behavior | Scope used by API calls |
 | --- | --- | --- |
 | `init({required String key, ...})` | `Future<void>`. Opens scoped storage and starts background recovery. See [configuration](#configuration). | `installations:issue` for installation registration and `devices:write` for device initialization. |
-| `info(String message, {String tag = ''})` | `Future<void>`. Queues an informational event. | `logs:write` |
-| `warning(String message, {String tag = ''})` | `Future<void>`. Queues a warning event. | `logs:write` |
-| `error(String message, {String tag = ''})` | `Future<void>`. Queues an error event. | `logs:write` |
-| `recordUnhandledError(Object error, StackTrace stack, {String tag = 'zone_crash'})` | `Future<void>`. Queues the error and stack as an error event. | `logs:write` |
+| `info(String message, {String action = ''})` | `Future<void>`. Queues an informational event. | `logs:write` |
+| `warning(String message, {String action = ''})` | `Future<void>`. Queues a warning event. | `logs:write` |
+| `error(String message, {String action = ''})` | `Future<void>`. Queues an error event. | `logs:write` |
+| `recordUnhandledError(Object error, StackTrace stack, {String action = 'zone_crash'})` | `Future<void>`. Queues the error and stack as an error event. | `logs:write` |
 | `getInstanceId()` | `String`. Reads or creates the local installation identifier after initialization. | None |
 | `updateDevice(Map<String, dynamic> body)` | `Future<void>`. Attempts an update for this installation's device. | `devices:write` |
-| `upsertPushToken({required String token})` | `Future<void>`. Registers or updates a push-provider token for this installation. | `push_tokens:write` |
 | `setCustomField({required String fieldName, required String value, String type = 'text'})` | `Future<void>`. Sets a custom-field value for this installation. | `custom_fields:write` |
 | `shouldReview()` | `Future<bool>`. Consumes a matching review marker and returns whether the API found one. | `instances:write` |
 | `flush()` | `Future<void>`. Attempts pending work for the active destination. | Scopes required by pending requests. |
@@ -181,18 +198,20 @@ await SimpleAppLogger.info('Checkout screen opened');
 
 await SimpleAppLogger.warning(
   'Checkout response was slow',
-  tag: 'checkout',
+  action: 'checkout',
 );
 
 await SimpleAppLogger.error(
   'Payment request failed',
-  tag: 'payments',
+  action: 'payments',
 );
 ```
 
 Every log contains a unique event ID, the persistent application instance ID,
-the UTC event time, message, level, and optional tag. Use a non-empty message
-and a tag of at most 100 characters. Retries keep the original event ID.
+the UTC event time, message, and level. Use a non-empty message. You can omit
+`action:` on every logging method. When omitted, `info`, `warning`, and `error`
+use an empty string, and `recordUnhandledError` uses `zone_crash`. If you supply
+an action, keep it to at most 100 characters. Retries keep the original event ID.
 
 Await a logging method to finish enqueueing while the SDK is active. Use
 `flush()` for an immediate delivery attempt. For confirmation that an event
@@ -213,8 +232,8 @@ await SimpleAppLogger.init(
 Framework errors use `unhandled_error`. Uncaught root-isolate Dart errors
 use `uncaught_crash`. Forward errors from an application-owned zone with
 `recordUnhandledError(error, stack)`, which defaults to `zone_crash`.
-Use these tags for the dashboard's **Unhandled errors** filter. The method
-also accepts a custom tag if the report belongs in a different category.
+Use these actions for the dashboard's **Unhandled errors** filter. The method
+also accepts a custom action if the report belongs in a different category.
 
 ```dart
 import 'dart:async';
@@ -268,7 +287,8 @@ If `maxQueuedLogs` is reached, the oldest logs are permanently removed before
 newer logs are added. This keeps storage bounded and favors recent events.
 Increase the limit if the application may remain offline for long periods.
 
-The batch endpoint receives:
+The SDK sends the action in the API payload’s `tag` field. The batch endpoint
+receives this structure.
 
 ```json
 {
@@ -454,18 +474,6 @@ Supported backend fields include `device_id`, `name`, `model`, `platform`,
 device metadata. To change the version used in installation authentication,
 supply `appVersion` to `init()`.
 
-## Push tokens
-
-```dart
-await SimpleAppLogger.upsertPushToken(
-  token: 'push-provider-token',
-);
-```
-
-Call this again whenever the push provider rotates the token. The SDK sends
-the token, platform, and installation ID to `POST /api/pushTokens`. The host
-app obtains the token and manages notification permissions and handling.
-
 ## Custom fields
 
 ```dart
@@ -552,7 +560,7 @@ on disk in their current scope. To resume logging, await `init()` again.
 
 ### Metadata write failures
 
-`updateDevice()`, `upsertPushToken()`, and `setCustomField()` attempt a write
+`updateDevice()` and `setCustomField()` attempt a write
 immediately. Network failures and transient responses can enter a separate
 persistent failed-request queue that recovery replays before queued logs.
 Initial HTTP 4xx responses are not placed in that queue. These methods return
@@ -598,7 +606,7 @@ Confirm that:
 - The backend supports the current platform and application version.
 - Device initialization succeeds.
 - `POST /api/logs/batch` is deployed and its migration is applied.
-- The application can reach `https://api.id-makers.com`.
+- The application can reach `https://api.app-logger.com`.
 
 ### Installation registration returns `403`
 

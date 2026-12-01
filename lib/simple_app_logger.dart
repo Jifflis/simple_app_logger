@@ -233,7 +233,7 @@ class SimpleAppLogger {
   static Future<void> _log(
     String level,
     String message, {
-    String tag = '',
+    required String action,
   }) async {
     if (!isInit || _isClosing) return;
 
@@ -245,7 +245,8 @@ class SimpleAppLogger {
       'actual_log_time': DateUtil.getDateNowInUTC(),
       'message': message,
       'level': level,
-      'tag': tag,
+      // The ingestion API uses 'tag' for the action label.
+      'tag': action,
     };
 
     await HttpUtil.enqueueLog(url: url, body: body);
@@ -257,19 +258,6 @@ class SimpleAppLogger {
     await HttpUtil.put(
       url: _endpoint('/api/devices/${getInstanceId()}'),
       body: body,
-    );
-  }
-
-  static Future<void> upsertPushToken({required String token}) async {
-    if (!isInit || _isClosing) return;
-
-    await HttpUtil.post(
-      url: _endpoint('/api/pushTokens'),
-      body: {
-        'instance_id': getInstanceId(),
-        'token': token,
-        'platform': _getPlatform(),
-      },
     );
   }
 
@@ -311,21 +299,21 @@ class SimpleAppLogger {
     }
   }
 
-  static Future<void> info(String message, {String tag = ''}) =>
-      _log('info', message, tag: tag);
+  static Future<void> info(String message, {String action = ''}) =>
+      _log('info', message, action: action);
 
-  static Future<void> error(String message, {String tag = ''}) =>
-      _log('error', message, tag: tag);
+  static Future<void> error(String message, {String action = ''}) =>
+      _log('error', message, action: action);
 
   /// Records an error caught by an application-owned error zone.
   static Future<void> recordUnhandledError(
     Object error,
     StackTrace stack, {
-    String tag = 'zone_crash',
-  }) => _log('error', '$error\n$stack', tag: tag);
+    String action = 'zone_crash',
+  }) => _log('error', '$error\n$stack', action: action);
 
-  static Future<void> warning(String message, {String tag = ''}) =>
-      _log('warning', message, tag: tag);
+  static Future<void> warning(String message, {String action = ''}) =>
+      _log('warning', message, action: action);
 
   /// Immediately sends any logs waiting in the local batch queue.
   static Future<void> flush() async {
@@ -376,7 +364,7 @@ class SimpleAppLogger {
         recordUnhandledError(
           details.exception,
           details.stack ?? StackTrace.current,
-          tag: 'unhandled_error',
+          action: 'unhandled_error',
         ),
       );
       final previousHandler = _previousFlutterErrorHandler;
@@ -390,7 +378,7 @@ class SimpleAppLogger {
     final dispatcher = PlatformDispatcher.instance;
     _previousPlatformErrorHandler = dispatcher.onError;
     dispatcher.onError = (error, stack) {
-      unawaited(recordUnhandledError(error, stack, tag: 'uncaught_crash'));
+      unawaited(recordUnhandledError(error, stack, action: 'uncaught_crash'));
       return _previousPlatformErrorHandler?.call(error, stack) ?? false;
     };
   }

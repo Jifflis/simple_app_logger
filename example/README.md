@@ -1,8 +1,8 @@
 # Simple App Logger example
 
 This application demonstrates installation authentication, all log levels,
-tags, offline queueing, manual flushing, device updates, custom fields, push
-tokens, review-status checks, and lifecycle-triggered delivery.
+actions, offline queueing, manual flushing, device updates, custom fields,
+review-status checks, and lifecycle-triggered delivery.
 
 Run it from this directory with a project API key:
 

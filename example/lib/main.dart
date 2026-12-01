@@ -39,8 +39,7 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
   final _messageController = TextEditingController(
     text: 'Hello from the example app',
   );
-  final _tagController = TextEditingController(text: 'example');
-  final _pushTokenController = TextEditingController();
+  final _actionController = TextEditingController(text: 'example');
 
   bool _initializing = true;
   bool _ready = false;
@@ -107,7 +106,7 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
 
   Future<void> _log(String level) async {
     final message = _messageController.text.trim();
-    final tag = _tagController.text.trim();
+    final action = _actionController.text.trim();
     if (message.isEmpty) {
       setState(() => _status = 'Enter a log message first.');
       return;
@@ -115,9 +114,9 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
 
     await _execute('$level log added to the local queue.', () {
       return switch (level) {
-        'Info' => SimpleAppLogger.info(message, tag: tag),
-        'Warning' => SimpleAppLogger.warning(message, tag: tag),
-        _ => SimpleAppLogger.error(message, tag: tag),
+        'Info' => SimpleAppLogger.info(message, action: action),
+        'Warning' => SimpleAppLogger.warning(message, action: action),
+        _ => SimpleAppLogger.error(message, action: action),
       };
     });
   }
@@ -148,8 +147,7 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _messageController.dispose();
-    _tagController.dispose();
-    _pushTokenController.dispose();
+    _actionController.dispose();
     super.dispose();
   }
 
@@ -232,9 +230,9 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
           ),
           const SizedBox(height: 12),
           TextField(
-            controller: _tagController,
+            controller: _actionController,
             decoration: const InputDecoration(
-              labelText: 'Tag (optional)',
+              labelText: 'Action (optional)',
               border: OutlineInputBorder(),
             ),
           ),
@@ -299,33 +297,6 @@ class _LoggerExamplePageState extends State<LoggerExamplePage>
                 label: const Text('Check review status'),
               ),
             ],
-          ),
-          const SizedBox(height: 20),
-          TextField(
-            controller: _pushTokenController,
-            decoration: InputDecoration(
-              labelText: 'Push token',
-              border: const OutlineInputBorder(),
-              suffixIcon: IconButton(
-                tooltip: 'Send push token',
-                onPressed: !_ready || _busy
-                    ? null
-                    : () {
-                        final token = _pushTokenController.text.trim();
-                        if (token.isEmpty) {
-                          setState(() => _status = 'Enter a push token first.');
-                          return;
-                        }
-                        unawaited(
-                          _execute(
-                            'Push token update requested.',
-                            () => SimpleAppLogger.upsertPushToken(token: token),
-                          ),
-                        );
-                      },
-                icon: const Icon(Icons.send),
-              ),
-            ),
           ),
           const SizedBox(height: 28),
           const Text(

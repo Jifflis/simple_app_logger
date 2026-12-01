@@ -1,3 +1,7 @@
+## Unreleased
+
+- Rename the named log-label parameter to `action` on all logging methods.
+
 ## 0.1.0 - 2026-11-29
 
 - Preserve queued logs across offline, rate-limited, and daily-quota periods.

@@ -66,7 +66,6 @@ class InstallationAuthManager {
     'devices:write',
     'instances:write',
     'logs:write',
-    'push_tokens:write',
   ];
 
   final String apiKey;
