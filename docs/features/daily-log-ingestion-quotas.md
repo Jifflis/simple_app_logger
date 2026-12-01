@@ -23,6 +23,35 @@ returns success. Batches contain at most 50 logs and each event has a stable ID.
 The API acknowledges duplicates as success, allowing a timed-out request to be
 retried safely.
 
+Delivery follows this order:
+
+1. Obtain or refresh an installation credential.
+2. Initialize or verify the device record.
+3. Retry queued non-log requests.
+4. Send queued logs in batches.
+5. Delete only batches acknowledged with a successful response.
+
+The SDK sends the action in the API payload’s `tag` field. The batch endpoint
+receives this structure.
+
+```json
+{
+  "logs": [
+    {
+      "id": "unique-event-id",
+      "instance_id": "installation-instance-id",
+      "actual_log_time": "2026-08-23T01:02:03.000Z",
+      "message": "Application started",
+      "level": "info",
+      "tag": "lifecycle"
+    }
+  ]
+}
+```
+
+The backend treats `id` as a project-scoped idempotency key, so retrying an
+acknowledged event does not create a duplicate log.
+
 Quota support preserves these invariants:
 
 - Enqueueing remains local-first and does not wait for the network.
@@ -83,11 +112,12 @@ The API response supplies `error_code`, `remaining`, `retry_after`, and
 
 1. Prefers a valid `Retry-After` header.
 2. Otherwise uses a valid server `resets_at` timestamp.
-3. Otherwise uses capped exponential backoff and emits a malformed-quota
-   diagnostic.
-4. Applies a small randomized delay after the reset to avoid a synchronized
+3. Otherwise tries the positive `retry_after` value from the response body.
+4. If none supplies a usable retry time, uses capped exponential backoff
+   and emits a malformed-quota diagnostic.
+5. Applies a small randomized delay after the reset to avoid a synchronized
    midnight retry spike.
-5. Persists the next eligible delivery time so application restarts do not
+6. Persists the next eligible delivery time so application restarts do not
    resume aggressive retries.
 
 The device clock is used only to schedule a best-effort wake-up. Every later API

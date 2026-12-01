@@ -65,30 +65,6 @@ If **Generate token** is disabled because an active token already exists,
 use the saved key or coordinate a replacement through **Generated tokens**.
 Deactivating a token can interrupt delivery for apps that still use it.
 
-## Backend requirements
-
-This package sends data to the App Logger API at
-`https://api.app-logger.com`.
-
-In installation-auth mode the SDK requests a fixed set of installation
-scopes. The bootstrap key must grant `installations:issue` and all four
-scopes in that request, even if your app calls only the logging methods.
-
-- `installations:issue`
-- `devices:write`
-- `instances:write`
-- `logs:write`
-- `custom_fields:write`
-
-In direct API-key mode, use `devices:write` for automatic device registration
-and `logs:write` for logs. Add the scope for each optional operation you use,
-as shown in the API reference. Direct mode does not need `installations:issue`.
-
-> An API key bundled with a distributed application can be extracted. Use a
-> restricted bootstrap key, configure backend rate limits, and revoke a key if
-> it is exposed. Supported platforms use short-lived installation tokens after
-> bootstrap.
-
 ## Basic setup
 
 Initialize Flutter bindings and the logger before using it:
@@ -261,52 +237,20 @@ Dart error handlers.
 
 ## Batching and offline behavior
 
-Logs are written to a persistent Hive queue and sent to
-`POST /api/logs/batch` when:
+The SDK saves logs locally and attempts delivery when:
 
 - The queue reaches `batchSize`.
 - `flushInterval` elapses.
 - Connectivity returns.
 - `SimpleAppLogger.flush()` is called.
 
-Delivery follows this order:
-
-1. Obtain or refresh an installation credential.
-2. Initialize or verify the device record.
-3. Retry queued non-log requests.
-4. Send queued logs in batches.
-5. Delete only batches acknowledged with a successful response.
-
-Network exceptions, timeouts, and retryable responses leave logs in the queue.
-Retries use capped exponential backoff. For a batch rejected with HTTP 400 or
-413, the SDK retries one event at a time. It removes permanently rejected
-entries from the active queue and records a bounded local summary with the
-event ID, reason, and time.
+The SDK removes logs after the API acknowledges them. Network failures and
+temporary server errors leave logs in the queue for retry. Permanently
+rejected events are removed and recorded in a local rejection summary.
 
 If `maxQueuedLogs` is reached, the oldest logs are permanently removed before
 newer logs are added. This keeps storage bounded and favors recent events.
 Increase the limit if the application may remain offline for long periods.
-
-The SDK sends the action in the API payload’s `tag` field. The batch endpoint
-receives this structure.
-
-```json
-{
-  "logs": [
-    {
-      "id": "unique-event-id",
-      "instance_id": "installation-instance-id",
-      "actual_log_time": "2026-08-23T01:02:03.000Z",
-      "message": "Application started",
-      "level": "info",
-      "tag": "lifecycle"
-    }
-  ]
-}
-```
-
-The backend treats `id` as a project-scoped idempotency key, so retrying an
-acknowledged event does not create a duplicate log.
 
 ### Switching project keys
 
@@ -319,11 +263,9 @@ must be delivered.
 
 ### Delivery status and daily quotas
 
-The API can pause delivery when a batch exceeds the project's remaining daily
-allowance. The SDK prefers a valid `Retry-After` header, then the server's
-`resets_at` timestamp, then `retry_after` from the response body. The API sends
-the reset as a UTC instant for the project's quota window. The SDK saves the
-pause across restarts and keeps queued logs subject to `maxQueuedLogs`.
+If a batch would exceed your project's remaining daily allowance, the SDK
+pauses delivery until the next retry time. The pause survives app restarts,
+and queued logs still count toward `maxQueuedLogs`.
 
 Read the current snapshot and subscribe to changes.
 
@@ -338,12 +280,6 @@ final subscription = SimpleAppLogger.deliveryStates.listen((status) {
 // Cancel the subscription when the host widget or service closes.
 await subscription.cancel();
 ```
-
-`LogDeliveryStatus` exposes only the coarse state, queued-log count, and an
-optional retry time. It never exposes log contents or credentials. Ordinary
-rate limits and the API emergency ceiling use `rateLimited`; only
-`daily_log_limit_exceeded` enters `dailyLimitReached` and contributes to
-quota-pause loss diagnostics.
 
 | Delivery state | Meaning |
 | --- | --- |
@@ -360,14 +296,8 @@ metadata requests. `nextRetryAt` is optional. Convert it to local time before
 displaying it. A scheduled retry is a best-effort wake-up and depends on app
 execution and connectivity.
 
-### Quota loss diagnostics
-
-During a daily-plan pause the SDK tracks evictions caused by a full local
-queue. Compatible installation-auth clients can send a cumulative report with
-a pause ID, quota date, dropped count, and first and last drop timestamps.
-The report excludes the dropped messages. A server rejection can delay
-delivery without losing logs. Confirmed drops are a lower bound because
-installations can go offline or lose local storage before reporting.
+See the [daily quota design notes](docs/features/daily-log-ingestion-quotas.md)
+for the retry rules and how the SDK reports logs dropped during a quota pause.
 
 ## Authentication
 
@@ -545,18 +475,7 @@ timers, restores previously installed error handlers, and closes the
 authentication HTTP client and this SDK's queue boxes. Unsent entries remain
 on disk in their current scope. To resume logging, await `init()` again.
 
-## Failure behavior
-
-| Condition | Behavior |
-| --- | --- |
-| Application starts offline | Local logging works; authentication and delivery wait. |
-| Installation token is near expiration | The token is refreshed before sending. |
-| Installation request returns `401` | Authentication is renewed and the request is retried once. |
-| Installation is revoked | Delivery stops without API-key fallback; logs remain local. |
-| Device is missing on the backend | Device initialization runs before the next log flush. |
-| Network timeout or server error | Data stays queued and retries with backoff. |
-| Queue reaches `maxQueuedLogs` | Oldest logs are discarded as new logs arrive. |
-| Invalid logger configuration | `init()` throws an `ArgumentError`. |
+## Troubleshooting
 
 ### Metadata write failures
 
@@ -568,35 +487,10 @@ Initial HTTP 4xx responses are not placed in that queue. These methods return
 when you need to diagnose a rejected write. In particular, a device update
 issued before device registration may need to be sent again.
 
-### Data handling and diagnostics
+### Initialization throws `ArgumentError`
 
-The SDK stores pending log messages and failed-request bodies locally. Pass
-only the data needed for diagnosis. Avoid passwords, tokens, and sensitive
-personal data in log messages, stack traces, and custom field values. The
-installation token uses the platform's secure storage on supported platforms.
-
-`apiLog` formats request and response diagnostics and redacts recognized
-credential keys. Message text, identifiers, and other payload data can still
-appear in diagnostic output. Keep the callback scoped to a trusted diagnostic
-channel and leave it unset in ordinary production builds.
-
-## Recommended production configuration
-
-```dart
-await SimpleAppLogger.init(
-  key: const String.fromEnvironment('APP_LOGGER_API_KEY'),
-  batchSize: 25,
-  flushInterval: const Duration(seconds: 5),
-  maxQueuedLogs: 5000,
-  useInstallationAuth: true,
-);
-```
-
-Configure the backend to restrict bootstrap-key scopes, enforce rate limits,
-optionally allowlist application versions, monitor rejected ingestion, and
-revoke compromised keys or installations promptly.
-
-## Troubleshooting
+Check that the API key is non-empty and the queue settings meet the limits in
+[Configuration](#configuration).
 
 ### Logs remain queued
 
@@ -605,13 +499,18 @@ Confirm that:
 - The API key is active and has the required scopes.
 - The backend supports the current platform and application version.
 - Device initialization succeeds.
-- `POST /api/logs/batch` is deployed and its migration is applied.
 - The application can reach `https://api.app-logger.com`.
 
 ### Installation registration returns `403`
 
-Check the bootstrap key's `installations:issue` scope and all five
-installation scopes listed under [backend requirements](#backend-requirements).
+The project API key must grant `installations:issue` and all four scopes the
+SDK requests for installation tokens, even if your app only sends logs:
+
+- `devices:write`
+- `instances:write`
+- `logs:write`
+- `custom_fields:write`
+
 Some scope or version validation failures return HTTP 400.
 
 ### Installation registration returns `409`
@@ -628,8 +527,20 @@ entitlement, then rebuild the host application.
 
 ### Batches are rejected
 
-Keep `batchSize` at or below 50 and verify that the backend expects the
-`{"logs": [...]}` request shape documented above.
+Keep `batchSize` between 1 and 50. Check that messages are non-empty and any
+`action:` value is at most 100 characters.
+
+## Data handling and diagnostics
+
+The SDK stores pending log messages and failed-request bodies locally. Pass
+only the data needed for diagnosis. Avoid passwords, tokens, and sensitive
+personal data in log messages, stack traces, and custom field values. The
+installation token uses the platform's secure storage on supported platforms.
+
+`apiLog` formats request and response diagnostics and redacts recognized
+credential keys. Message text, identifiers, and other payload data can still
+appear in diagnostic output. Keep the callback scoped to a trusted diagnostic
+channel and leave it unset in ordinary production builds.
 
 ## License
 
