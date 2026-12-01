@@ -231,6 +231,15 @@ The batch endpoint receives:
 The backend treats `id` as a project-scoped idempotency key, so retrying an
 acknowledged event does not create a duplicate log.
 
+### Switching project keys
+
+Await `SimpleAppLogger.init()` before sending events under a new key. Each
+key has its own persistent queue and installation credentials. Logs queued
+under a previous key stay with that key, including when it is rotated.
+Versions that used shared storage may leave older logs on the device. Upgrade
+after draining the old queue under its original configuration if those logs
+must be delivered.
+
 ### Delivery status and daily quotas
 
 The API may pause delivery after a project reaches its daily accepted-log

@@ -23,9 +23,11 @@ InstallationAuthManager createManager({
   required MemoryTokenStore store,
   required http.Client client,
   bool useInstallationAuth = true,
+  String apiKey = 'bootstrap-key',
+  String baseUrl = 'https://example.test',
 }) => InstallationAuthManager(
-  apiKey: 'bootstrap-key',
-  baseUrl: 'https://example.test',
+  apiKey: apiKey,
+  baseUrl: baseUrl,
   installationId: 'installation-1',
   platform: 'android',
   appVersion: '2.4.1',
@@ -84,13 +86,80 @@ void main() {
     expect(requests, 1);
     expect(headers['Authorization'], 'Installation installation-token');
     expect(headers['X-App-Version'], '2.4.1');
-    expect(store.values.values, contains('installation-token'));
+    expect(
+      jsonDecode(store.values.values.single)['token'],
+      'installation-token',
+    );
   });
 
-  test('reuses a cached token while it is valid', () async {
+  test('reuses a valid scoped token after restarting', () async {
+    final store = MemoryTokenStore();
+    final initial = createManager(
+      store: store,
+      client: MockClient((_) async => tokenResponse('cached-token')),
+    );
+    await initial.headers();
+    final restarted = createManager(
+      store: store,
+      client: MockClient((_) async => throw StateError('unexpected request')),
+    );
+
+    await restarted.initialize();
+    expect(
+      (await restarted.headers())['Authorization'],
+      'Installation cached-token',
+    );
+  });
+
+  test(
+    'does not reuse a token after changing the project key or host',
+    () async {
+      final store = MemoryTokenStore();
+      final requestKeys = <String?>[];
+      final client = MockClient((request) async {
+        requestKeys.add(request.headers['authorization']);
+        return tokenResponse('token-${requestKeys.length}');
+      });
+      final first = createManager(store: store, client: client);
+      await first.headers();
+      final second = createManager(
+        store: store,
+        client: client,
+        apiKey: 'second-project',
+      );
+      final differentHost = createManager(
+        store: store,
+        client: client,
+        baseUrl: 'https://other.example.test',
+      );
+
+      await second.initialize();
+      await differentHost.initialize();
+      expect((await second.headers())['Authorization'], 'Installation token-2');
+      expect(
+        (await differentHost.headers())['Authorization'],
+        'Installation token-3',
+      );
+      expect(requestKeys, [
+        'ApiKey bootstrap-key',
+        'ApiKey second-project',
+        'ApiKey bootstrap-key',
+      ]);
+
+      final backToFirst = createManager(store: store, client: client);
+      await backToFirst.initialize();
+      expect(
+        (await backToFirst.headers())['Authorization'],
+        'Installation token-1',
+      );
+      expect(requestKeys, hasLength(3));
+    },
+  );
+
+  test('never imports the legacy unscoped installation token', () async {
     final store = MemoryTokenStore();
     store.values.addAll({
-      'simple_logger_installation_token': 'cached-token',
+      'simple_logger_installation_token': 'legacy-token',
       'simple_logger_installation_token_expiry': DateTime.now()
           .toUtc()
           .add(const Duration(hours: 1))
@@ -99,26 +168,29 @@ void main() {
     });
     final manager = createManager(
       store: store,
-      client: MockClient((_) async => throw StateError('unexpected request')),
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/installations/register');
+        return tokenResponse('new-token');
+      }),
     );
 
     await manager.initialize();
-    final headers = await manager.headers();
-
-    expect(headers['Authorization'], 'Installation cached-token');
+    expect(
+      (await manager.headers())['Authorization'],
+      'Installation new-token',
+    );
   });
 
-  test('refreshes a token that is close to expiration', () async {
+  test('refreshes a scoped token that is close to expiration', () async {
     final store = MemoryTokenStore();
-    store.values.addAll({
-      'simple_logger_installation_token': 'expiring-token',
-      'simple_logger_installation_token_expiry': DateTime.now()
-          .toUtc()
-          .add(const Duration(seconds: 30))
-          .toIso8601String(),
-      'simple_logger_installation_app_version': '2.4.1',
-    });
-    final manager = createManager(
+    final initial = createManager(
+      store: store,
+      client: MockClient(
+        (_) async => tokenResponse('expiring-token', expiresIn: 30),
+      ),
+    );
+    await initial.headers();
+    final restarted = createManager(
       store: store,
       client: MockClient((request) async {
         expect(request.url.path, '/api/installations/refresh');
@@ -128,10 +200,11 @@ void main() {
       }),
     );
 
-    await manager.initialize();
-    final headers = await manager.headers();
-
-    expect(headers['Authorization'], 'Installation refreshed-token');
+    await restarted.initialize();
+    expect(
+      (await restarted.headers())['Authorization'],
+      'Installation refreshed-token',
+    );
   });
 
   test('an offline registration can recover on the next attempt', () async {

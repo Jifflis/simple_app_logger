@@ -18,19 +18,19 @@ class HttpUtil {
   static Box<FailedRequest>? _box;
   static Box<dynamic>? _pendingLogsBox;
   static Box<dynamic>? _logDeliveryStateBox;
-  static Future<void>? _initialization;
-  static bool _isResending = false;
+  static final _pendingOperations = <Future<void>>{};
+  static Completer<void>? _stopRetryDelay;
+  static Future<void>? _failedRequestReplay;
   static Future<void>? _logFlush;
   static Future<void>? _quotaLossReport;
   static Timer? _logFlushTimer;
   static String? _logBatchUrl;
-  static String? _logDeliveryScope;
   static String? _ingestionDiagnosticsUrl;
   static int _logBatchSize = 25;
   static int _maxQueuedLogs = 1000;
   static Duration _logFlushInterval = const Duration(seconds: 5);
   static int _logFlushFailureCount = 0;
-  static bool _logSchedulingEnabled = true;
+  static bool _logSchedulingEnabled = false;
   static bool _isIsolatingRejectedBatch = false;
   static InstallationAuthManager? _authManager;
   static Future<LogDeliveryState> Function()? _beforeLogFlush;
@@ -44,7 +44,6 @@ class HttpUtil {
   static const Duration _requestTimeout = Duration(seconds: 15);
   static const String _nextLogDeliveryAtKey = 'next_log_delivery_at';
   static const String _deliveryPauseReasonKey = 'delivery_pause_reason';
-  static const String _deliveryScopeKey = 'delivery_scope';
   static const String _dailyLimitPauseReason = 'daily_limit_reached';
   static const String _rateLimitPauseReason = 'rate_limited';
   static const String _quotaPauseIdKey = 'quota_pause_id';
@@ -80,7 +79,7 @@ class HttpUtil {
     int maxQueuedLogs = 1000,
     String? logBatchUrl,
     required String ingestionDiagnosticsUrl,
-    required String logDeliveryScope,
+    String? storagePath,
     Future<LogDeliveryState> Function()? beforeLogFlush,
     void Function()? onLogDeviceMissing,
     void Function(LogDeliveryStatus status)? onLogDeliveryStatus,
@@ -115,6 +114,10 @@ class HttpUtil {
       );
     }
 
+    if (_authManager != null) {
+      throw StateError('Close the current delivery scope before initializing.');
+    }
+
     _authManager = authManager;
     _beforeLogFlush = beforeLogFlush;
     _onLogDeviceMissing = onLogDeviceMissing;
@@ -123,40 +126,28 @@ class HttpUtil {
     _logBatchSize = logBatchSize;
     _logFlushInterval = logFlushInterval;
     _maxQueuedLogs = maxQueuedLogs;
-    _logBatchUrl = logBatchUrl ?? _logBatchUrl;
+    _logBatchUrl = logBatchUrl;
     _ingestionDiagnosticsUrl = ingestionDiagnosticsUrl;
-    _logDeliveryScope = logDeliveryScope;
     _logSchedulingEnabled = true;
     _isIsolatingRejectedBatch = false;
 
-    if ((_box?.isOpen ?? false) &&
-        (_pendingLogsBox?.isOpen ?? false) &&
-        (_logDeliveryStateBox?.isOpen ?? false)) {
-      await _prepareDeliveryState();
-      await _emitPersistedDeliveryState();
-      _scheduleLogFlush();
-      return;
-    }
+    _stopRetryDelay = Completer<void>();
+    _logFlushFailureCount = 0;
 
-    final initializationInProgress = _initialization;
-    if (initializationInProgress != null) {
-      await initializationInProgress;
-      return;
-    }
-
-    final initialization = _initializeHive();
-    _initialization = initialization;
     try {
-      await initialization;
-    } finally {
-      _initialization = null;
+      await _initializeHive(authManager.deliveryScope, storagePath);
+    } catch (_) {
+      pauseScheduling();
+      _authManager = null;
+      await _closeStorage();
+      rethrow;
     }
   }
 
-  static Future<void> _initializeHive() async {
-    if (kIsWeb) {
-      // Hive uses IndexedDB when no filesystem path is supplied in a browser.
-      Hive.init(null);
+  static Future<void> _initializeHive(String scope, String? storagePath) async {
+    if (storagePath != null || kIsWeb) {
+      // Hive uses IndexedDB on the web when no filesystem path is supplied.
+      Hive.init(storagePath);
     } else {
       final dir = await getApplicationDocumentsDirectory();
       Hive.init(dir.path);
@@ -164,10 +155,12 @@ class HttpUtil {
     if (!Hive.isAdapterRegistered(0)) {
       Hive.registerAdapter(FailedRequestAdapter());
     }
-    _box = await Hive.openBox<FailedRequest>('failed_requests');
-    _pendingLogsBox = await Hive.openBox<dynamic>('pending_logs');
-    _logDeliveryStateBox = await Hive.openBox<dynamic>('log_delivery_state');
-    await _prepareDeliveryState();
+    // Legacy boxes were shared between keys and cannot prove ownership.
+    _box = await Hive.openBox<FailedRequest>('failed_requests_$scope');
+    _pendingLogsBox = await Hive.openBox<dynamic>('pending_logs_$scope');
+    _logDeliveryStateBox = await Hive.openBox<dynamic>(
+      'log_delivery_state_$scope',
+    );
     await _emitPersistedDeliveryState();
     _scheduleLogFlush();
   }
@@ -186,30 +179,22 @@ class HttpUtil {
     );
   }
 
-  static Future<void> _prepareDeliveryState() async {
-    final state = _logDeliveryStateBox;
-    final scope = _logDeliveryScope;
-    if (state == null || !state.isOpen || scope == null) return;
-
-    final storedScope = state.get(_deliveryScopeKey);
-    if (storedScope != scope) {
-      await state.deleteAll([
-        _nextLogDeliveryAtKey,
-        _deliveryPauseReasonKey,
-        _quotaPauseIdKey,
-        _quotaUsageDateKey,
-        _quotaLossSummariesKey,
-        _deadLetterSummariesKey,
-      ]);
-      await state.put(_deliveryScopeKey, scope);
-    }
+  static Future<T> _trackOperation<T>(Future<T> Function() operation) {
+    final result = operation();
+    final settled = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _pendingOperations.add(settled);
+    unawaited(settled.then((_) => _pendingOperations.remove(settled)));
+    return result;
   }
 
   /// Persist a log and schedule it for batched delivery.
   static Future<void> enqueueLog({
     required String url,
     required Map<String, dynamic> body,
-  }) async {
+  }) => _trackOperation(() async {
     final box = _pendingLogsBox;
     if (box == null || !box.isOpen) return;
 
@@ -229,7 +214,7 @@ class HttpUtil {
     } else {
       _scheduleLogFlush();
     }
-  }
+  });
 
   static void _scheduleLogFlush([Duration? delay]) {
     final box = _pendingLogsBox;
@@ -249,6 +234,7 @@ class HttpUtil {
 
   /// Immediately send all queued logs, one batch at a time.
   static Future<void> flushLogs() {
+    if (!_logSchedulingEnabled) return Future.value();
     final inProgress = _logFlush;
     if (inProgress != null) return inProgress;
 
@@ -259,7 +245,7 @@ class HttpUtil {
     });
   }
 
-  static Future<void> _flushLogs() async {
+  static Future<void> _flushLogs({bool finalFlush = false}) async {
     _logFlushTimer?.cancel();
     _logFlushTimer = null;
 
@@ -297,7 +283,7 @@ class HttpUtil {
 
     _emitDeliveryStatus(LogDeliveryState.delivering);
 
-    while (box.isNotEmpty) {
+    while (box.isNotEmpty && (_logSchedulingEnabled || finalFlush)) {
       final batchSize = _isIsolatingRejectedBatch ? 1 : _logBatchSize;
       final candidateKeys = box.keys.take(batchSize).toList(growable: false);
       final keys = <dynamic>[];
@@ -573,12 +559,45 @@ class HttpUtil {
     _scheduleLogFlush(Duration(seconds: max(1, seconds)));
   }
 
-  static Future<void> dispose() async {
+  static void pauseScheduling() {
     _logSchedulingEnabled = false;
     _logFlushTimer?.cancel();
     _logFlushTimer = null;
-    await flushLogs();
-    _authManager?.dispose();
+    final stopRetryDelay = _stopRetryDelay;
+    if (stopRetryDelay != null && !stopRetryDelay.isCompleted) {
+      stopRetryDelay.complete();
+    }
+  }
+
+  static Future<void> dispose({bool flush = true}) async {
+    pauseScheduling();
+    try {
+      await Future.wait([
+        if (_logFlush case final flush?) flush,
+        if (_quotaLossReport case final report?) report,
+        if (_failedRequestReplay case final replay?) replay,
+        ..._pendingOperations,
+      ]);
+      if (flush) await _flushLogs(finalFlush: true);
+    } finally {
+      _authManager?.dispose();
+      _authManager = null;
+      await _closeStorage();
+    }
+  }
+
+  static Future<void> _closeStorage() async {
+    final failedRequests = _box;
+    final pendingLogs = _pendingLogsBox;
+    final deliveryState = _logDeliveryStateBox;
+    _box = null;
+    _pendingLogsBox = null;
+    _logDeliveryStateBox = null;
+    await Future.wait([
+      if (failedRequests != null) failedRequests.close(),
+      if (pendingLogs != null) pendingLogs.close(),
+      if (deliveryState != null) deliveryState.close(),
+    ]);
   }
 
   static Future<http.Response> _sendRequest({
@@ -641,71 +660,54 @@ class HttpUtil {
 
   /// Send GET request
   ///
-  static Future<http.Response?> get({required String url}) async {
-    try {
-      final response = await _sendRequest(method: 'GET', url: url);
+  static Future<http.Response?> get({required String url}) =>
+      _trackOperation(() async {
+        try {
+          final response = await _sendRequest(method: 'GET', url: url);
 
-      // 200–299: success, 400–499: client error (do not save)
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        return response;
-      }
+          // 200–299: success, 400–499: client error (do not save)
+          if (response.statusCode >= 200 && response.statusCode < 300) {
+            return response;
+          }
 
-      return null;
-    } catch (e) {
-      return null;
-    }
-  }
+          return null;
+        } catch (e) {
+          return null;
+        }
+      });
 
   /// Send POST request
   static Future<http.Response?> post({
     required String url,
     required Map<String, dynamic> body,
     bool queueOnFailure = true,
-  }) async {
-    try {
-      final response = await _sendRequest(method: 'POST', url: url, body: body);
-      // 200–299: success, 400–499: client error (do not save)
-      if ((response.statusCode >= 200 && response.statusCode < 300) ||
-          (response.statusCode >= 400 && response.statusCode < 500)) {
-        return response;
-      }
-
-      // Other errors: save request
-      if (queueOnFailure) {
-        await _saveFailedRequest(url, body, method: 'POST');
-      }
-      return null;
-    } catch (e) {
-      // Network or other exceptions: save request
-      if (queueOnFailure) {
-        await _saveFailedRequest(url, body, method: 'POST');
-      }
-      return null;
-    }
-  }
+  }) => _trackOperation(
+    () => _writeRequest('POST', url, body, queueOnFailure: queueOnFailure),
+  );
 
   /// Send PUT request
   static Future<http.Response?> put({
     required String url,
     required Map<String, dynamic> body,
+  }) => _trackOperation(() => _writeRequest('PUT', url, body));
+
+  static Future<http.Response?> _writeRequest(
+    String method,
+    String url,
+    Map<String, dynamic> body, {
+    bool queueOnFailure = true,
   }) async {
     try {
-      final response = await _sendRequest(method: 'PUT', url: url, body: body);
-
-      // 200–299: success, 400–499: client error (do not save)
-      if ((response.statusCode >= 200 && response.statusCode < 300) ||
-          (response.statusCode >= 400 && response.statusCode < 500)) {
+      final response = await _sendRequest(method: method, url: url, body: body);
+      final status = response.statusCode;
+      if ((status >= 200 && status < 300) || (status >= 400 && status < 500)) {
         return response;
       }
-
-      // Other errors: save request
-      await _saveFailedRequest(url, body, method: 'PUT');
-      return null;
-    } catch (e) {
-      // Network or other exceptions: save request
-      await _saveFailedRequest(url, body, method: 'PUT');
-      return null;
+    } catch (_) {
+      // Retry transport errors and other transient failures through the queue.
     }
+    if (queueOnFailure) await _saveFailedRequest(url, body, method: method);
+    return null;
   }
 
   /// Save failed request to Hive
@@ -728,45 +730,53 @@ class HttpUtil {
   }
 
   /// Retry all failed requests with exponential backoff
-  static Future<void> retryFailedRequests() async {
+  static Future<void> retryFailedRequests() {
     final box = _box;
-    if (box == null || !box.isOpen) return;
-    if (_isResending) return;
+    if (!_logSchedulingEnabled || box == null || !box.isOpen) {
+      return Future.value();
+    }
+    return _failedRequestReplay ??= _replayFailedRequests(box).whenComplete(() {
+      _failedRequestReplay = null;
+    });
+  }
 
-    _isResending = true;
-    try {
-      for (var key in box.keys.toList()) {
-        final request = box.get(key);
-        if (request == null) continue;
+  static Future<void> _replayFailedRequests(Box<FailedRequest> box) async {
+    for (final key in box.keys.toList()) {
+      if (!_logSchedulingEnabled) break;
+      final request = box.get(key);
+      if (request == null) continue;
 
-        try {
-          final response = await _sendRequest(
-            method: request.method,
-            url: request.url,
-            body: request.body,
-          );
+      try {
+        final response = await _sendRequest(
+          method: request.method,
+          url: request.url,
+          body: request.body,
+        );
 
-          if (response.statusCode >= 200 && response.statusCode < 300) {
-            await request.delete(); // Remove if successful
-          } else {
-            request.retryCount += 1;
-            await request.save();
-          }
-        } catch (e) {
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          await request.delete(); // Remove if successful
+        } else {
           request.retryCount += 1;
           await request.save();
-        } finally {
-          final delaySeconds = min(
-            pow(2, request.retryCount).toInt(),
-            _maxBackoffSeconds,
-          );
-          if (request.retryCount > 0) {
-            await Future.delayed(Duration(seconds: delaySeconds));
+        }
+      } catch (e) {
+        request.retryCount += 1;
+        await request.save();
+      } finally {
+        final delaySeconds = min(
+          pow(2, request.retryCount).toInt(),
+          _maxBackoffSeconds,
+        );
+        if (request.retryCount > 0 && _logSchedulingEnabled) {
+          final delay = Completer<void>();
+          final timer = Timer(Duration(seconds: delaySeconds), delay.complete);
+          try {
+            await Future.any([delay.future, _stopRetryDelay!.future]);
+          } finally {
+            timer.cancel();
           }
         }
       }
-    } finally {
-      _isResending = false;
     }
   }
 

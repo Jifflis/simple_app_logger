@@ -1,0 +1,96 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:simple_app_logger/service/http_util.dart';
+import 'package:simple_app_logger/service/installation_auth.dart';
+
+const _base = 'https://example.test';
+const _batchUrl = '$_base/api/logs/batch';
+const _writeUrl = '$_base/api/devices/update';
+
+void main() {
+  test(
+    'keeps pending logs and failed requests in their original scope',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('logger-scope-');
+      addTearDown(() async {
+        await HttpUtil.dispose(flush: false);
+        await Hive.close();
+        await storage.delete(recursive: true);
+      });
+
+      Hive.init(storage.path);
+      final legacy = await Hive.openBox<dynamic>('pending_logs');
+      await legacy.add({'id': 'legacy-unknown-project'});
+      await legacy.close();
+
+      final deliveries = <(String?, String)>[];
+      final inFlight = Completer<http.Response>();
+      var firstWrite = true;
+      final backend = MockClient((request) async {
+        if (request.url.toString() == _writeUrl && firstWrite) {
+          firstWrite = false;
+          return inFlight.future;
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final id = request.url.toString() == _batchUrl
+            ? (body['logs'] as List).single['id'] as String
+            : body['id'] as String;
+        deliveries.add((request.headers['authorization'], id));
+        return http.Response('{}', 201);
+      });
+
+      Future<void> open(String key) async {
+        await HttpUtil.init(
+          authManager: InstallationAuthManager(
+            apiKey: key,
+            baseUrl: _base,
+            installationId: 'test-installation',
+            platform: 'android',
+            appVersion: '1.0.0',
+            useInstallationAuth: false,
+          ),
+          ingestionDiagnosticsUrl:
+              '$_base/api/installations/ingestion-diagnostics',
+          logBatchUrl: _batchUrl,
+          storagePath: storage.path,
+        );
+      }
+
+      await http.runWithClient(() async {
+        await open('project-a');
+        await HttpUtil.enqueueLog(url: _batchUrl, body: {'id': 'a-log'});
+        final write = HttpUtil.put(url: _writeUrl, body: {'id': 'a-write'});
+        final closing = HttpUtil.dispose(flush: false);
+        inFlight.complete(http.Response('{}', 503));
+        await write;
+        await closing;
+
+        await open('project-b');
+        await HttpUtil.enqueueLog(url: _batchUrl, body: {'id': 'b-log'});
+        await HttpUtil.retryFailedRequests();
+        await HttpUtil.flushLogs();
+        expect(deliveries, [('ApiKey project-b', 'b-log')]);
+        await HttpUtil.dispose(flush: false);
+
+        await open('project-a');
+        await HttpUtil.retryFailedRequests();
+        await HttpUtil.flushLogs();
+        expect(deliveries, [
+          ('ApiKey project-b', 'b-log'),
+          ('ApiKey project-a', 'a-write'),
+          ('ApiKey project-a', 'a-log'),
+        ]);
+      }, () => backend);
+
+      final stillQuarantined = await Hive.openBox<dynamic>('pending_logs');
+      expect(stillQuarantined.values.single, {'id': 'legacy-unknown-project'});
+      await stillQuarantined.close();
+    },
+  );
+}

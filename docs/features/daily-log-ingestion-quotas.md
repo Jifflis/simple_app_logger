@@ -32,6 +32,21 @@ Quota support preserves these invariants:
   event eviction behavior still applies.
 - Provider, plan, and subscription logic never enters the SDK.
 
+## Project-specific storage
+
+Log queues, failed requests, quota pauses, and installation credentials use a
+hashed scope derived from the API endpoint, bootstrap key, installation ID, and
+authentication mode. Restarting with the same configuration resumes its queue.
+Switching projects or rotating a key starts a separate scope and preserves the
+previous queue locally. In-flight writes finish under the previous scope before
+it closes.
+
+Older releases used shared storage. On upgrade, the previous queue remains
+local and the SDK registers a new scoped token. Shared data cannot establish
+its original project and stays excluded from automatic delivery. Plan a
+controlled drain with the original configuration before upgrading if the
+existing queue contains important logs.
+
 ## Response classification
 
 Replace the generic non-2xx retry branch in `HttpUtil._flushLogs` with a typed
@@ -91,7 +106,6 @@ Add persisted delivery metadata separate from log payloads:
 ```text
 next_log_delivery_at
 delivery_pause_reason
-delivery_scope (one-way API-key fingerprint)
 last_safe_error_code
 quota_pause_id
 quota_usage_date

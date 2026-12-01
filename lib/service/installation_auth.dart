@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -58,9 +59,6 @@ class InstallationAuthManager {
        _client = client ?? http.Client(),
        _apiLog = apiLog;
 
-  static const _tokenKey = 'simple_logger_installation_token';
-  static const _expiryKey = 'simple_logger_installation_token_expiry';
-  static const _versionKey = 'simple_logger_installation_app_version';
   static const _refreshSkew = Duration(minutes: 1);
   static const _requestTimeout = Duration(seconds: 15);
   static const _scopes = <String>[
@@ -86,6 +84,18 @@ class InstallationAuthManager {
   Future<void>? _authentication;
   InstallationAuthState state = InstallationAuthState.uninitialized;
 
+  // Changes to the endpoint, project credential, or installation identity
+  // select a different destination for both credentials and queued payloads.
+  late final String deliveryScope = sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([baseUrl, apiKey, installationId, useInstallationAuth]),
+        ),
+      )
+      .toString();
+
+  String get _storageKey => 'simple_logger_installation_$deliveryScope';
+
   bool get usesInstallationToken => useInstallationAuth;
 
   Future<void> initialize() async {
@@ -94,22 +104,22 @@ class InstallationAuthManager {
       return;
     }
 
-    List<String?> values;
+    _token = null;
+    _expiresAt = null;
     try {
-      values = await Future.wait([
-        _storage.read(_tokenKey),
-        _storage.read(_expiryKey),
-        _storage.read(_versionKey),
-      ]);
+      final stored = await _storage.read(_storageKey);
+      final record = stored == null ? null : jsonDecode(stored);
+      if (record is Map<String, dynamic> &&
+          record['app_version'] == appVersion) {
+        _token = record['token'] as String?;
+        _expiresAt = DateTime.tryParse(
+          record['expires_at'] as String? ?? '',
+        )?.toUtc();
+      }
     } catch (_) {
-      state = InstallationAuthState.uninitialized;
-      return;
-    }
-    if (values[2] == appVersion) {
-      _token = values[0];
-      _expiresAt = DateTime.tryParse(values[1] ?? '')?.toUtc();
-    } else {
-      await _clearToken();
+      // An unavailable or malformed cache can be replaced by registration.
+      _token = null;
+      _expiresAt = null;
     }
     state = _hasUsableToken
         ? InstallationAuthState.authenticated
@@ -274,11 +284,14 @@ class InstallationAuthManager {
       Duration(seconds: expiresIn.toInt()),
     );
     try {
-      await Future.wait([
-        _storage.write(_tokenKey, _token!),
-        _storage.write(_expiryKey, _expiresAt!.toIso8601String()),
-        _storage.write(_versionKey, appVersion),
-      ]);
+      await _storage.write(
+        _storageKey,
+        jsonEncode({
+          'token': token,
+          'expires_at': _expiresAt!.toIso8601String(),
+          'app_version': appVersion,
+        }),
+      );
     } catch (_) {
       // The in-memory token remains usable for this process.
     }
@@ -296,11 +309,7 @@ class InstallationAuthManager {
     _token = null;
     _expiresAt = null;
     try {
-      await Future.wait([
-        _storage.delete(_tokenKey),
-        _storage.delete(_expiryKey),
-        _storage.delete(_versionKey),
-      ]);
+      await _storage.delete(_storageKey);
     } catch (_) {
       // Clearing in-memory state is sufficient to prevent token reuse now.
     }

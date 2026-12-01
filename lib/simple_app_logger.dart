@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:simple_app_logger/service/installation_auth.dart';
@@ -19,9 +18,6 @@ export 'package:simple_app_logger/service/log_delivery_status.dart';
 class SimpleAppLogger {
   SimpleAppLogger._();
 
-  // static const String _apiBaseUrl =
-  //     'http://127.0.0.1:5001'; //token alk_d78415cc_frnGe72CsJH_Ww5NFwPtQUmoYsWDxCUtPzjfdGwybOE
-
   static const String _apiBaseUrl = 'https://api.app-logger.com';
 
   static late String apiKey;
@@ -30,6 +26,8 @@ class SimpleAppLogger {
   static StreamSubscription<List<ConnectivityResult>>?
   _connectivitySubscription;
   static Future<void>? _recovery;
+  static Future<void> _lifecycle = Future.value();
+  static bool _isClosing = false;
   static bool _deviceInitialized = false;
   static String _appVersion = '';
   static FlutterExceptionHandler? _previousFlutterErrorHandler;
@@ -77,7 +75,8 @@ class SimpleAppLogger {
     bool useInstallationAuth = true,
     bool captureUnhandledError = false,
     void Function(String message)? apiLog,
-  }) async {
+  }) => _serializeLifecycle(() async {
+    if (isInit) await _shutdown(flush: false);
     await PrefsUtil.init();
     apiKey = key;
 
@@ -103,21 +102,25 @@ class SimpleAppLogger {
     );
     await authManager.initialize();
 
-    await HttpUtil.init(
-      authManager: authManager,
-      logBatchSize: batchSize,
-      logFlushInterval: flushInterval,
-      maxQueuedLogs: maxQueuedLogs,
-      logBatchUrl: _endpoint('/api/logs/batch'),
-      ingestionDiagnosticsUrl: _endpoint(
-        '/api/installations/ingestion-diagnostics',
-      ),
-      logDeliveryScope: sha256.convert(utf8.encode(apiKey)).toString(),
-      beforeLogFlush: _deliveryReadiness,
-      onLogDeviceMissing: () => _deviceInitialized = false,
-      onLogDeliveryStatus: _updateDeliveryStatus,
-      apiLog: apiLog,
-    );
+    try {
+      await HttpUtil.init(
+        authManager: authManager,
+        logBatchSize: batchSize,
+        logFlushInterval: flushInterval,
+        maxQueuedLogs: maxQueuedLogs,
+        logBatchUrl: _endpoint('/api/logs/batch'),
+        ingestionDiagnosticsUrl: _endpoint(
+          '/api/installations/ingestion-diagnostics',
+        ),
+        beforeLogFlush: _deliveryReadiness,
+        onLogDeviceMissing: () => _deviceInitialized = false,
+        onLogDeliveryStatus: _updateDeliveryStatus,
+        apiLog: apiLog,
+      );
+    } catch (_) {
+      authManager.dispose();
+      rethrow;
+    }
     isInit = true;
     _deviceInitialized = false;
     _configureUnhandledErrorCapture(captureUnhandledError);
@@ -131,7 +134,7 @@ class SimpleAppLogger {
       }
     });
     unawaited(_recoverAndFlush());
-  }
+  });
 
   static String getInstanceId() {
     String instanceId =
@@ -208,6 +211,7 @@ class SimpleAppLogger {
   }
 
   static Future<void> _recoverAndFlush() {
+    if (_isClosing || !isInit) return Future.value();
     final inProgress = _recovery;
     if (inProgress != null) return inProgress;
     final recovery = _performRecovery();
@@ -231,7 +235,7 @@ class SimpleAppLogger {
     String message, {
     String tag = '',
   }) async {
-    if (!isInit) return;
+    if (!isInit || _isClosing) return;
 
     var url = _endpoint('/api/logs/batch');
 
@@ -248,7 +252,7 @@ class SimpleAppLogger {
   }
 
   static Future<void> updateDevice(Map<String, dynamic> body) async {
-    if (!isInit) return;
+    if (!isInit || _isClosing) return;
 
     await HttpUtil.put(
       url: _endpoint('/api/devices/${getInstanceId()}'),
@@ -257,7 +261,7 @@ class SimpleAppLogger {
   }
 
   static Future<void> upsertPushToken({required String token}) async {
-    if (!isInit) return;
+    if (!isInit || _isClosing) return;
 
     await HttpUtil.post(
       url: _endpoint('/api/pushTokens'),
@@ -274,7 +278,7 @@ class SimpleAppLogger {
     required String value,
     String type = 'text',
   }) async {
-    if (!isInit) return;
+    if (!isInit || _isClosing) return;
 
     await HttpUtil.post(
       url: _endpoint('/api/custom-field'),
@@ -288,7 +292,7 @@ class SimpleAppLogger {
   }
 
   static Future<bool> shouldReview() async {
-    if (!isInit) return false;
+    if (!isInit || _isClosing) return false;
 
     try {
       var result = await HttpUtil.get(
@@ -325,18 +329,40 @@ class SimpleAppLogger {
 
   /// Immediately sends any logs waiting in the local batch queue.
   static Future<void> flush() async {
-    if (!isInit) return;
+    if (!isInit || _isClosing) return;
     await _recoverAndFlush();
   }
 
   /// Flushes queued logs and stops the batching timer.
-  static Future<void> dispose() async {
+  static Future<void> dispose() =>
+      _serializeLifecycle(() => _shutdown(flush: true));
+
+  static Future<void> _serializeLifecycle(Future<void> Function() operation) {
+    final result = _lifecycle.then((_) => operation());
+    _lifecycle = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
+  static Future<void> _shutdown({required bool flush}) async {
     if (!isInit) return;
+    _isClosing = true;
+    HttpUtil.pauseScheduling();
     _removeUnhandledErrorCapture();
-    await _connectivitySubscription?.cancel();
-    _connectivitySubscription = null;
-    await HttpUtil.dispose();
-    isInit = false;
+    try {
+      await _connectivitySubscription?.cancel();
+      _connectivitySubscription = null;
+      await _recovery;
+    } finally {
+      try {
+        await HttpUtil.dispose(flush: flush);
+      } finally {
+        isInit = false;
+        _isClosing = false;
+      }
+    }
   }
 
   static void _configureUnhandledErrorCapture(bool enabled) {
