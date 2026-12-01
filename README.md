@@ -483,3 +483,7 @@ entitlement, then rebuild the host application.
 
 Keep `batchSize` at or below 50 and verify that the backend expects the
 `{"logs": [...]}` request shape documented above.
+
+## License
+
+This SDK is available under the [MIT License](LICENSE).

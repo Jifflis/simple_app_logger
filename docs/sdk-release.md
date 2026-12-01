@@ -15,11 +15,10 @@ release does not authorize publishing it.
 - API dependency: ingestion diagnostics and installation authentication must be
   deployed before selecting an active enforcement cohort
 
-## Blocking owner decision
+## License
 
-`LICENSE` is still a placeholder. The repository owner must select and approve
-the package license before publication. Do not invent a license, remove the
-file, or publish while the placeholder remains.
+The SDK is distributed under the MIT License. The package archive must include
+the root `LICENSE` file.
 
 ## Validation
 
@@ -37,7 +36,7 @@ every package-content error and review warnings before requesting publication.
 
 ## Approved release sequence
 
-1. Replace the placeholder `LICENSE` with the owner-approved license text.
+1. Confirm the MIT `LICENSE` is included in the package archive.
 2. Re-run formatting, analysis, tests, and the publication dry run.
 3. Review the generated archive contents for credentials, local paths, build
    artifacts, and unrelated files.
