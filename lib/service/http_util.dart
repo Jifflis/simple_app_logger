@@ -729,6 +729,32 @@ class HttpUtil {
     await box.add(request);
   }
 
+  /// Persist a review event before attempting delivery via the scoped outbox.
+  static Future<void> queueReviewEvent({
+    required String url,
+    required Map<String, dynamic> body,
+  }) => _trackOperation(() async {
+    if (!_logSchedulingEnabled ||
+        !(_authManager?.usesInstallationToken ?? false)) {
+      return;
+    }
+    await _saveFailedRequest(url, body, method: 'POST');
+    unawaited(_replayAfterCurrent(_box, _failedRequestReplay));
+  });
+
+  static Future<void> _replayAfterCurrent(
+    Box<FailedRequest>? box,
+    Future<void>? replay,
+  ) async {
+    try {
+      // An in-flight replay may have taken its snapshot before this event.
+      if (replay != null) await replay;
+      if (identical(box, _box)) await retryFailedRequests();
+    } catch (_) {
+      // The stored event remains available for the next replay.
+    }
+  }
+
   /// Retry all failed requests with exponential backoff
   static Future<void> retryFailedRequests() {
     final box = _box;

@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Add SDK-managed store review prompts on iOS, macOS, and Android with durable
+  tap and handoff event delivery.
+
 - Rename the named log-label parameter to `action` on all logging methods.
 
 ## 0.1.0 - 2026-11-29

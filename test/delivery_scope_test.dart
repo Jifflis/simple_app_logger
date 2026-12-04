@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:simple_app_logger/simple_app_logger.dart';
 import 'package:simple_app_logger/util/prefs.dart';
 
+import 'installation_auth_test.dart' show MemoryTokenStore, tokenResponse;
+
 const _base = 'https://example.test';
 const _batchUrl = '$_base/api/logs/batch';
 const _writeUrl = '$_base/api/devices/update';
@@ -82,6 +84,70 @@ void main() {
       'zone_crash',
       '',
     ]);
+  });
+
+  test('replays a persisted review event with its original payload', () async {
+    final storage = await Directory.systemTemp.createTemp(
+      'logger-review-event-',
+    );
+    addTearDown(() async {
+      await HttpUtil.dispose(flush: false);
+      await Hive.close();
+      await storage.delete(recursive: true);
+    });
+    final tokens = MemoryTokenStore();
+    Future<void> open() => HttpUtil.init(
+      authManager: InstallationAuthManager(
+        apiKey: 'project-key',
+        baseUrl: _base,
+        installationId: 'test-installation',
+        platform: 'ios',
+        appVersion: '1.0.0',
+        useInstallationAuth: true,
+        tokenStore: tokens,
+        client: MockClient((_) async => tokenResponse('installation-token')),
+      ),
+      ingestionDiagnosticsUrl: '$_base/api/installations/ingestion-diagnostics',
+      storagePath: storage.path,
+    );
+
+    const eventUrl =
+        '$_base/api/instances/review-requests/5107beed-3163-40cc-8324-35656949f77c/events';
+    const event = {
+      'event_id': '4408ee00-8a6f-4d52-9c60-61740d5abfbe',
+      'event_type': 'rate_app_tapped',
+      'occurred_at': '2026-11-30T20:20:00Z',
+    };
+    final firstAttempt = Completer<void>();
+    final delivered = <Object?>[];
+    var online = false;
+    await http.runWithClient(
+      () async {
+        await open();
+        await HttpUtil.queueReviewEvent(url: eventUrl, body: event);
+        await firstAttempt.future;
+        await HttpUtil.dispose(flush: false);
+
+        online = true;
+        await open();
+        await HttpUtil.retryFailedRequests();
+        await HttpUtil.retryFailedRequests();
+        expect(delivered, [event]);
+      },
+      () => MockClient((request) async {
+        expect(request.url.toString(), eventUrl);
+        expect(
+          request.headers['authorization'],
+          'Installation installation-token',
+        );
+        if (!online) {
+          firstAttempt.complete();
+          return http.Response('{}', 429);
+        }
+        delivered.add(jsonDecode(request.body));
+        return http.Response('{"status":"already_recorded"}', 200);
+      }),
+    );
   });
 
   test(

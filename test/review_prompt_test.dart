@@ -1,0 +1,153 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:simple_app_logger/service/review_prompt.dart';
+
+const _requestId = '5107beed-3163-40cc-8324-35656949f77c';
+
+void main() {
+  testWidgets('overlapping checks show one dialog and Not now dismisses it', (
+    tester,
+  ) async {
+    final claim = Completer<ReviewClaim?>();
+    var checked = 0;
+    final prompt = ReviewPrompt(
+      platform: 'ios',
+      isActive: () => true,
+      claim: () {
+        checked++;
+        return claim.future;
+      },
+      recordEvent: (_, _) async => fail('Dismissal should record no tap'),
+    );
+    final context = await _screen(tester);
+    final first = prompt.maybePrompt(context);
+    await prompt.maybePrompt(context);
+    claim.complete(
+      const ReviewClaim(
+        requestId: _requestId,
+        platform: 'ios',
+        destination: '123456789',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(checked, 1);
+    expect(find.text('Rate this app?'), findsOneWidget);
+
+    await prompt.maybePrompt(context);
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
+    await first;
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(checked, 1);
+  });
+
+  for (final platform in ['ios', 'android']) {
+    testWidgets('$platform store handoff can be retried after failure', (
+      tester,
+    ) async {
+      final events = <Map<String, dynamic>>[];
+      final storeIds = <String?>[];
+      final prompt = ReviewPrompt(
+        platform: platform,
+        isActive: () => true,
+        claim: () async => ReviewClaim(
+          requestId: _requestId,
+          platform: platform,
+          destination: platform == 'ios'
+              ? '123456789'
+              : 'https://play.google.com/store/apps/details?id=com.example.app',
+        ),
+        recordEvent: (requestId, event) async {
+          expect(requestId, _requestId);
+          events.add(event);
+        },
+        openStoreListing: (appStoreId) async {
+          storeIds.add(appStoreId);
+          if (storeIds.length == 1) throw StateError('Store unavailable');
+        },
+      );
+      final context = await _screen(tester);
+      final shown = prompt.maybePrompt(context);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rate app'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('The store could not be opened. Please try again.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Rate app'));
+      await tester.pumpAndSettle();
+      await shown;
+
+      final expectedId = platform == 'ios' ? '123456789' : null;
+      expect(storeIds, [expectedId, expectedId]);
+      expect(events.map((event) => event['event_type']), [
+        'rate_app_tapped',
+        'store_handoff_failed',
+        'rate_app_tapped',
+        'store_handoff_completed',
+      ]);
+      expect(events.map((event) => event['event_id']).toSet(), hasLength(4));
+      expect(
+        events.every((event) => (event['occurred_at'] as String).endsWith('Z')),
+        isTrue,
+      );
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  }
+
+  testWidgets('holds a claim when the route changes during the check', (
+    tester,
+  ) async {
+    final claim = Completer<ReviewClaim?>();
+    var checks = 0;
+    final prompt = ReviewPrompt(
+      platform: 'ios',
+      isActive: () => true,
+      claim: () {
+        checks++;
+        return claim.future;
+      },
+      recordEvent: (_, _) async {},
+    );
+    final context = await _screen(tester);
+    final first = prompt.maybePrompt(context);
+    final navigator = Navigator.of(context);
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Another screen')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    claim.complete(
+      const ReviewClaim(
+        requestId: _requestId,
+        platform: 'ios',
+        destination: '123456789',
+      ),
+    );
+    await first;
+    expect(find.byType(AlertDialog), findsNothing);
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    final second = prompt.maybePrompt(context);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(checks, 1);
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
+    await second;
+  });
+}
+
+Future<BuildContext> _screen(WidgetTester tester) async {
+  await tester.pumpWidget(
+    const MaterialApp(home: Scaffold(body: Text('Host screen'))),
+  );
+  return tester.element(find.text('Host screen'));
+}

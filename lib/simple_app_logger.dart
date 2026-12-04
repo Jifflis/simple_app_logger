@@ -3,10 +3,12 @@ import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:simple_app_logger/service/installation_auth.dart';
 import 'package:simple_app_logger/service/http_util.dart';
 import 'package:simple_app_logger/service/log_delivery_status.dart';
+import 'package:simple_app_logger/service/review_prompt.dart';
 import 'package:simple_app_logger/util/date_util.dart';
 import 'package:simple_app_logger/util/device_info.dart';
 import 'package:simple_app_logger/util/package_version.dart';
@@ -30,6 +32,7 @@ class SimpleAppLogger {
   static bool _isClosing = false;
   static bool _deviceInitialized = false;
   static String _appVersion = '';
+  static ReviewPrompt? _reviewPrompt;
   static FlutterExceptionHandler? _previousFlutterErrorHandler;
   static bool Function(Object error, StackTrace stack)?
   _previousPlatformErrorHandler;
@@ -120,6 +123,27 @@ class SimpleAppLogger {
     } catch (_) {
       authManager.dispose();
       rethrow;
+    }
+    if (supportsInstallationAuth && ReviewPrompt.supportsPlatform(platform)) {
+      late final ReviewPrompt prompt;
+      prompt = ReviewPrompt(
+        platform: platform,
+        isActive: () => identical(_reviewPrompt, prompt) && !_isClosing,
+        claim: () async {
+          final response = await HttpUtil.post(
+            url: _endpoint('/api/instances/review-requests/claim'),
+            body: {'instance_id': authManager.installationId},
+            queueOnFailure: false,
+          );
+          if (response?.statusCode != 200) return null;
+          return ReviewClaim.fromResponse(jsonDecode(response!.body));
+        },
+        recordEvent: (requestId, event) => HttpUtil.queueReviewEvent(
+          url: _endpoint('/api/instances/review-requests/$requestId/events'),
+          body: event,
+        ),
+      );
+      _reviewPrompt = prompt;
     }
     isInit = true;
     _deviceInitialized = false;
@@ -279,6 +303,14 @@ class SimpleAppLogger {
     );
   }
 
+  /// Checks for a queued review request when the host screen is ready.
+  ///
+  /// Call from a mounted, current route under a MaterialApp after the screen
+  /// has rendered. The returned future completes after the dialog closes, or
+  /// immediately when the request cannot be presented.
+  static Future<void> maybePromptForReview(BuildContext context) =>
+      _reviewPrompt?.maybePrompt(context) ?? Future.value();
+
   static Future<bool> shouldReview() async {
     if (!isInit || _isClosing) return false;
 
@@ -337,6 +369,7 @@ class SimpleAppLogger {
   static Future<void> _shutdown({required bool flush}) async {
     if (!isInit) return;
     _isClosing = true;
+    _reviewPrompt = null;
     HttpUtil.pauseScheduling();
     _removeUnhandledErrorCapture();
     try {

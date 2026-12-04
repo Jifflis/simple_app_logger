@@ -1,0 +1,186 @@
+import 'package:flutter/material.dart';
+import 'package:in_app_review/in_app_review.dart';
+
+import '../util/uuid_util.dart';
+
+class ReviewClaim {
+  const ReviewClaim({
+    required this.requestId,
+    required this.platform,
+    required this.destination,
+  });
+
+  static ReviewClaim? fromResponse(Object? response) {
+    if (response is! Map || response['eligible'] != true) return null;
+    final requestId = response['request_id'];
+    final destination = response['destination'];
+    if (requestId is! String ||
+        !RegExp(
+          r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+          caseSensitive: false,
+        ).hasMatch(requestId) ||
+        destination is! Map ||
+        destination['platform'] is! String ||
+        destination['value'] is! String ||
+        (destination['value'] as String).isEmpty) {
+      return null;
+    }
+    return ReviewClaim(
+      requestId: requestId,
+      platform: destination['platform'] as String,
+      destination: destination['value'] as String,
+    );
+  }
+
+  final String requestId;
+  final String platform;
+  final String destination;
+}
+
+class ReviewPrompt {
+  ReviewPrompt({
+    required this.platform,
+    required this.isActive,
+    required this.claim,
+    required this.recordEvent,
+    Future<void> Function(String? appStoreId)? openStoreListing,
+  }) : openStoreListing =
+           openStoreListing ??
+           ((appStoreId) =>
+               InAppReview.instance.openStoreListing(appStoreId: appStoreId));
+
+  final String platform;
+  final bool Function() isActive;
+  final Future<ReviewClaim?> Function() claim;
+  final Future<void> Function(String requestId, Map<String, dynamic> event)
+  recordEvent;
+  final Future<void> Function(String? appStoreId) openStoreListing;
+
+  ReviewClaim? _pending;
+  bool _inProgress = false;
+
+  static bool supportsPlatform(String platform) =>
+      const {'ios', 'macos', 'android'}.contains(platform);
+
+  bool _screenIsReady(BuildContext context) {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return context.mounted &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        Navigator.maybeOf(context) != null &&
+        ModalRoute.isCurrentOf(context) == true &&
+        Localizations.of<MaterialLocalizations>(
+              context,
+              MaterialLocalizations,
+            ) !=
+            null;
+  }
+
+  Future<void> maybePrompt(BuildContext context) async {
+    if (_inProgress || !isActive() || !_screenIsReady(context)) return;
+    _inProgress = true;
+    try {
+      final request = _pending ?? await claim();
+      if (request == null || request.platform != platform || !isActive()) {
+        return;
+      }
+      _pending = request;
+      if (!context.mounted || !_screenIsReady(context)) return;
+      final dialog = showDialog<void>(
+        context: context,
+        useRootNavigator: false,
+        barrierDismissible: false,
+        builder: (_) => _ReviewDialog(onRate: () => _rate(request)),
+      );
+      _pending = null;
+      await dialog;
+    } catch (_) {
+      // Optional review prompts must not interrupt the host app.
+    } finally {
+      _inProgress = false;
+    }
+  }
+
+  Future<void> _rate(ReviewClaim request) async {
+    if (!isActive()) return;
+    await _record(request, 'rate_app_tapped');
+    if (!isActive()) return;
+
+    try {
+      await openStoreListing(
+        platform == 'android' ? null : request.destination,
+      );
+    } catch (_) {
+      await _record(request, 'store_handoff_failed');
+      rethrow;
+    }
+    await _record(request, 'store_handoff_completed');
+  }
+
+  Future<void> _record(ReviewClaim request, String type) async {
+    if (!isActive()) return;
+    try {
+      await recordEvent(request.requestId, {
+        'event_id': UUIDGenerator.instance.generate(),
+        'event_type': type,
+        'occurred_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } catch (_) {
+      // A storage failure must not prevent opening the store.
+    }
+  }
+}
+
+class _ReviewDialog extends StatefulWidget {
+  const _ReviewDialog({required this.onRate});
+
+  final Future<void> Function() onRate;
+
+  @override
+  State<_ReviewDialog> createState() => _ReviewDialogState();
+}
+
+class _ReviewDialogState extends State<_ReviewDialog> {
+  bool _opening = false;
+  bool _failed = false;
+
+  Future<void> _rate() async {
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _failed = false;
+    });
+    try {
+      await widget.onRate();
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _opening = false;
+        _failed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_opening,
+    child: AlertDialog(
+      title: const Text('Rate this app?'),
+      content: Text(
+        _failed
+            ? 'The store could not be opened. Please try again.'
+            : 'Open the store listing to rate this app.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: _opening ? null : () => Navigator.of(context).pop(),
+          child: const Text('Not now'),
+        ),
+        FilledButton(
+          onPressed: _opening ? null : _rate,
+          child: const Text('Rate app'),
+        ),
+      ],
+    ),
+  );
+}
