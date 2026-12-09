@@ -447,10 +447,14 @@ The SDK claims an eligible pending request and presents **Rate app** and
 **Not now**. **Rate app** opens the configured Apple listing or the running
 Android app's Google Play listing. A failed store launch keeps the dialog
 open for retry. On Windows, **Rate app** opens Microsoft Store using the
-product ID from the claim. **Not now** dismisses the claimed request. Calls can overlap
-safely. The SDK records taps and store handoff outcomes with UTC event
-times and retries uploads from its installation-scoped outbox. Rating and
-review submission status is unavailable to the SDK.
+product ID from the claim. **Not now** dismisses the dialog for the current app
+session. The SDK keeps the claim on the device and shows it again on the next
+app launch when the host calls `maybePromptForReview`, even while offline. A
+successful store launch clears the saved request. Deferring the prompt sends
+no event to the API. Calls can overlap safely. The SDK records taps and store
+handoff outcomes with UTC event times and retries uploads from its
+installation-scoped outbox. Rating and review submission status is unavailable
+to the SDK.
 
 ### Legacy review status
 

@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:in_app_review/in_app_review.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../util/prefs.dart';
 import '../util/uuid_util.dart';
 
 class ReviewClaim {
@@ -36,6 +39,12 @@ class ReviewClaim {
   final String requestId;
   final String platform;
   final String destination;
+
+  Map<String, Object> toResponse() => {
+    'eligible': true,
+    'request_id': requestId,
+    'destination': {'platform': platform, 'value': destination},
+  };
 }
 
 class ReviewPrompt {
@@ -44,6 +53,7 @@ class ReviewPrompt {
     required this.isActive,
     required this.claim,
     required this.recordEvent,
+    this.storageKey,
     Future<void> Function({String? appStoreId, String? microsoftStoreId})?
     openStoreListing,
   }) : openStoreListing = openStoreListing ?? _openStoreListing;
@@ -53,11 +63,13 @@ class ReviewPrompt {
   final Future<ReviewClaim?> Function() claim;
   final Future<void> Function(String requestId, Map<String, dynamic> event)
   recordEvent;
+  final String? storageKey;
   final Future<void> Function({String? appStoreId, String? microsoftStoreId})
   openStoreListing;
 
   ReviewClaim? _pending;
   bool _inProgress = false;
+  bool _deferred = false;
 
   static bool supportsPlatform(String platform) =>
       const {'ios', 'macos', 'android', 'windows'}.contains(platform);
@@ -95,24 +107,38 @@ class ReviewPrompt {
             null;
   }
 
+  ReviewClaim? _readPending(String key) {
+    try {
+      return ReviewClaim.fromResponse(PrefsUtil().getJsonData(key));
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
   Future<void> maybePrompt(BuildContext context) async {
-    if (_inProgress || !isActive() || !_screenIsReady(context)) return;
+    if (_inProgress || _deferred || !isActive() || !_screenIsReady(context)) {
+      return;
+    }
     _inProgress = true;
     try {
-      final request = _pending ?? await claim();
-      if (request == null || request.platform != platform || !isActive()) {
-        return;
-      }
+      final key = storageKey;
+      final saved = key == null ? null : _readPending(key);
+      final request = _pending ?? saved ?? await claim();
+      if (request == null || request.platform != platform) return;
       _pending = request;
-      if (!context.mounted || !_screenIsReady(context)) return;
-      final dialog = showDialog<void>(
+      if (key != null && saved?.requestId != request.requestId) {
+        await PrefsUtil.prefs.setString(key, jsonEncode(request.toResponse()));
+      }
+      if (!isActive() || !context.mounted || !_screenIsReady(context)) return;
+      final rated = await showDialog<bool>(
         context: context,
         useRootNavigator: false,
         barrierDismissible: false,
         builder: (_) => _ReviewDialog(onRate: () => _rate(request)),
       );
-      _pending = null;
-      await dialog;
+      _deferred = rated == false;
     } catch (_) {
       // Optional review prompts must not interrupt the host app.
     } finally {
@@ -137,6 +163,9 @@ class ReviewPrompt {
       await _record(request, 'store_handoff_failed');
       rethrow;
     }
+    _pending = null;
+    final key = storageKey;
+    if (key != null) await PrefsUtil.prefs.remove(key);
     await _record(request, 'store_handoff_completed');
   }
 
@@ -175,7 +204,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     });
     try {
       await widget.onRate();
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(true);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -187,7 +216,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_opening,
+    canPop: false,
     child: AlertDialog(
       title: const Text('Rate this app?'),
       content: Text(
@@ -197,7 +226,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _opening ? null : () => Navigator.of(context).pop(),
+          onPressed: _opening ? null : () => Navigator.of(context).pop(false),
           child: const Text('Not now'),
         ),
         FilledButton(

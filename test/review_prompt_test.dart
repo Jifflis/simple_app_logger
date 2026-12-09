@@ -3,24 +3,30 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:simple_app_logger/service/review_prompt.dart';
+import 'package:simple_app_logger/util/prefs.dart';
 
 const _requestId = '5107beed-3163-40cc-8324-35656949f77c';
 
 void main() {
-  testWidgets('overlapping checks show one dialog and Not now dismisses it', (
-    tester,
-  ) async {
+  testWidgets('Not now defers locally until the next launch', (tester) async {
     final claim = Completer<ReviewClaim?>();
+    const storageKey = 'pending-review-test';
+    SharedPreferences.setMockInitialValues({});
+    await PrefsUtil.init();
     var checked = 0;
+    final events = <String>[];
     final prompt = ReviewPrompt(
       platform: 'ios',
+      storageKey: storageKey,
       isActive: () => true,
       claim: () {
         checked++;
         return claim.future;
       },
-      recordEvent: (_, _) async => fail('Dismissal should record no tap'),
+      recordEvent: (_, event) async =>
+          events.add(event['event_type'] as String),
     );
     final context = await _screen(tester);
     final first = prompt.maybePrompt(context);
@@ -40,8 +46,36 @@ void main() {
     await tester.tap(find.text('Not now'));
     await tester.pumpAndSettle();
     await first;
+    await prompt.maybePrompt(context);
     expect(find.byType(AlertDialog), findsNothing);
     expect(checked, 1);
+    expect(events, isEmpty);
+    expect(PrefsUtil.prefs.containsKey(storageKey), isTrue);
+
+    final reopened = ReviewPrompt(
+      platform: 'ios',
+      storageKey: storageKey,
+      isActive: () => true,
+      claim: () async {
+        checked++;
+        return null;
+      },
+      recordEvent: (_, event) async =>
+          events.add(event['event_type'] as String),
+      openStoreListing: ({appStoreId, microsoftStoreId}) async {
+        expect(appStoreId, '123456789');
+      },
+    );
+    final shownAgain = reopened.maybePrompt(context);
+    await tester.pumpAndSettle();
+    expect(find.text('Rate this app?'), findsOneWidget);
+    expect(checked, 1);
+    await tester.tap(find.text('Rate app'));
+    await tester.pumpAndSettle();
+    await shownAgain;
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(PrefsUtil.prefs.containsKey(storageKey), isFalse);
+    expect(events, ['rate_app_tapped', 'store_handoff_completed']);
   });
 
   for (final platform in ['ios', 'android', 'windows']) {

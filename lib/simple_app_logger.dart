@@ -128,6 +128,7 @@ class SimpleAppLogger {
       late final ReviewPrompt prompt;
       prompt = ReviewPrompt(
         platform: platform,
+        storageKey: 'simple_logger_pending_review_${authManager.deliveryScope}',
         isActive: () => identical(_reviewPrompt, prompt) && !_isClosing,
         claim: () async {
           final response = await HttpUtil.post(
@@ -308,6 +309,7 @@ class SimpleAppLogger {
   /// Call from a mounted, current route under a MaterialApp after the screen
   /// has rendered. The returned future completes after the dialog closes, or
   /// immediately when the request cannot be presented.
+  /// A deferred request is stored locally and can be shown on the next launch.
   static Future<void> maybePromptForReview(BuildContext context) =>
       _reviewPrompt?.maybePrompt(context) ?? Future.value();
 
