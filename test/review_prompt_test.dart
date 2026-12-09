@@ -10,16 +10,22 @@ import 'package:simple_app_logger/util/prefs.dart';
 const _requestId = '5107beed-3163-40cc-8324-35656949f77c';
 
 void main() {
-  testWidgets('Not now defers locally until the next launch', (tester) async {
+  testWidgets('Remind me later defers locally until the next launch', (
+    tester,
+  ) async {
     final claim = Completer<ReviewClaim?>();
     const storageKey = 'pending-review-test';
     SharedPreferences.setMockInitialValues({});
     await PrefsUtil.init();
     var checked = 0;
+    var loggedTaps = 0;
+    var loggedDeferrals = 0;
     final events = <String>[];
     final prompt = ReviewPrompt(
       platform: 'ios',
       storageKey: storageKey,
+      logRateTap: () async => loggedTaps++,
+      logDeferred: () async => loggedDeferrals++,
       isActive: () => true,
       claim: () {
         checked++;
@@ -43,18 +49,24 @@ void main() {
     expect(find.text('Rate this app?'), findsOneWidget);
 
     await prompt.maybePrompt(context);
-    await tester.tap(find.text('Not now'));
+    await tester.tap(find.text('Remind me later'));
     await tester.pumpAndSettle();
     await first;
     await prompt.maybePrompt(context);
     expect(find.byType(AlertDialog), findsNothing);
     expect(checked, 1);
+    expect(loggedTaps, 0);
+    expect(loggedDeferrals, 1);
     expect(events, isEmpty);
     expect(PrefsUtil.prefs.containsKey(storageKey), isTrue);
 
     final reopened = ReviewPrompt(
       platform: 'ios',
       storageKey: storageKey,
+      logRateTap: () async {
+        loggedTaps++;
+        throw StateError('Log storage unavailable');
+      },
       isActive: () => true,
       claim: () async {
         checked++;
@@ -75,6 +87,7 @@ void main() {
     await shownAgain;
     expect(find.byType(AlertDialog), findsNothing);
     expect(PrefsUtil.prefs.containsKey(storageKey), isFalse);
+    expect(loggedTaps, 1);
     expect(events, ['rate_app_tapped', 'store_handoff_completed']);
   });
 
@@ -196,7 +209,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(checks, 1);
-    await tester.tap(find.text('Not now'));
+    await tester.tap(find.text('Remind me later'));
     await tester.pumpAndSettle();
     await second;
   });

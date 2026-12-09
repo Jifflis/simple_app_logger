@@ -444,17 +444,27 @@ void initState() {
 ```
 
 The SDK claims an eligible pending request and presents **Rate app** and
-**Not now**. **Rate app** opens the configured Apple listing or the running
-Android app's Google Play listing. A failed store launch keeps the dialog
-open for retry. On Windows, **Rate app** opens Microsoft Store using the
-product ID from the claim. **Not now** dismisses the dialog for the current app
+**Remind me later**. **Rate app** opens the App Store write-review link on iOS or
+macOS, the running app's Google Play listing on Android, or the Microsoft
+Store write-review experience on Windows. The Apple and Microsoft links use
+the IDs returned in the claim. A reported launch failure keeps the dialog
+open for retry. **Remind me later** dismisses the dialog for the current app
 session. The SDK keeps the claim on the device and shows it again on the next
 app launch when the host calls `maybePromptForReview`, even while offline. A
-successful store launch clears the saved request. Deferring the prompt sends
-no event to the API. Calls can overlap safely. The SDK records taps and store
-handoff outcomes with UTC event times and retries uploads from its
-installation-scoped outbox. Rating and review submission status is unavailable
+successful store launch clears the saved request. Calls can overlap safely.
+The SDK automatically queues these info logs.
+
+| Button | Log message | Action |
+| --- | --- | --- |
+| **Rate app** | `Tapped Rate app` | `tap_rate_app` |
+| **Remind me later** | `Tapped Remind me later` | `defer_app_review` |
+
+Review history tracks rate taps and store handoff outcomes. The reminder
+itself stays on the device. Rating and review submission status is unavailable
 to the SDK.
+
+See the [store review feature specification](docs/features/sdk-managed-store-reviews.md)
+for platform link formats and request handling.
 
 ### Legacy review status
 

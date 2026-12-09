@@ -130,6 +130,9 @@ class SimpleAppLogger {
         platform: platform,
         storageKey: 'simple_logger_pending_review_${authManager.deliveryScope}',
         isActive: () => identical(_reviewPrompt, prompt) && !_isClosing,
+        logRateTap: () => info('Tapped Rate app', action: 'tap_rate_app'),
+        logDeferred: () =>
+            info('Tapped Remind me later', action: 'defer_app_review'),
         claim: () async {
           final response = await HttpUtil.post(
             url: _endpoint('/api/instances/review-requests/claim'),

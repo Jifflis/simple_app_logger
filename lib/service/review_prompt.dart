@@ -53,6 +53,8 @@ class ReviewPrompt {
     required this.isActive,
     required this.claim,
     required this.recordEvent,
+    this.logRateTap,
+    this.logDeferred,
     this.storageKey,
     Future<void> Function({String? appStoreId, String? microsoftStoreId})?
     openStoreListing,
@@ -63,6 +65,8 @@ class ReviewPrompt {
   final Future<ReviewClaim?> Function() claim;
   final Future<void> Function(String requestId, Map<String, dynamic> event)
   recordEvent;
+  final Future<void> Function()? logRateTap;
+  final Future<void> Function()? logDeferred;
   final String? storageKey;
   final Future<void> Function({String? appStoreId, String? microsoftStoreId})
   openStoreListing;
@@ -139,6 +143,7 @@ class ReviewPrompt {
         builder: (_) => _ReviewDialog(onRate: () => _rate(request)),
       );
       _deferred = rated == false;
+      if (_deferred && isActive()) await logDeferred?.call();
     } catch (_) {
       // Optional review prompts must not interrupt the host app.
     } finally {
@@ -148,6 +153,11 @@ class ReviewPrompt {
 
   Future<void> _rate(ReviewClaim request) async {
     if (!isActive()) return;
+    try {
+      await logRateTap?.call();
+    } catch (_) {
+      // A log storage failure must not interrupt the review flow.
+    }
     await _record(request, 'rate_app_tapped');
     if (!isActive()) return;
 
@@ -227,7 +237,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       actions: [
         TextButton(
           onPressed: _opening ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Not now'),
+          child: const Text('Remind me later'),
         ),
         FilledButton(
           onPressed: _opening ? null : _rate,
