@@ -429,7 +429,8 @@ device must already be registered in the project.
 ## SDK-managed store reviews
 
 Configure the app's store destination in the App Logger dashboard and use
-installation authentication on iOS, macOS, or Android. Call the SDK from a
+installation authentication on iOS, macOS, Android, or Windows. For Windows,
+configure the Microsoft Store product ID for the project. Call the SDK from a
 current Material route after a suitable screen renders.
 
 ```dart
@@ -445,7 +446,8 @@ void initState() {
 The SDK claims an eligible pending request and presents **Rate app** and
 **Not now**. **Rate app** opens the configured Apple listing or the running
 Android app's Google Play listing. A failed store launch keeps the dialog
-open for retry. **Not now** dismisses the claimed request. Calls can overlap
+open for retry. On Windows, **Rate app** opens Microsoft Store using the
+product ID from the claim. **Not now** dismisses the claimed request. Calls can overlap
 safely. The SDK records taps and store handoff outcomes with UTC event
 times and retries uploads from its installation-scoped outbox. Rating and
 review submission status is unavailable to the SDK.

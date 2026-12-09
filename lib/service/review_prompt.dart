@@ -43,24 +43,24 @@ class ReviewPrompt {
     required this.isActive,
     required this.claim,
     required this.recordEvent,
-    Future<void> Function(String? appStoreId)? openStoreListing,
+    Future<void> Function({String? appStoreId, String? microsoftStoreId})?
+    openStoreListing,
   }) : openStoreListing =
-           openStoreListing ??
-           ((appStoreId) =>
-               InAppReview.instance.openStoreListing(appStoreId: appStoreId));
+           openStoreListing ?? InAppReview.instance.openStoreListing;
 
   final String platform;
   final bool Function() isActive;
   final Future<ReviewClaim?> Function() claim;
   final Future<void> Function(String requestId, Map<String, dynamic> event)
   recordEvent;
-  final Future<void> Function(String? appStoreId) openStoreListing;
+  final Future<void> Function({String? appStoreId, String? microsoftStoreId})
+  openStoreListing;
 
   ReviewClaim? _pending;
   bool _inProgress = false;
 
   static bool supportsPlatform(String platform) =>
-      const {'ios', 'macos', 'android'}.contains(platform);
+      const {'ios', 'macos', 'android', 'windows'}.contains(platform);
 
   bool _screenIsReady(BuildContext context) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -107,7 +107,11 @@ class ReviewPrompt {
 
     try {
       await openStoreListing(
-        platform == 'android' ? null : request.destination,
+        appStoreId: switch (platform) {
+          'ios' || 'macos' => request.destination,
+          _ => null,
+        },
+        microsoftStoreId: platform == 'windows' ? request.destination : null,
       );
     } catch (_) {
       await _record(request, 'store_handoff_failed');

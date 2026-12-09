@@ -43,28 +43,32 @@ void main() {
     expect(checked, 1);
   });
 
-  for (final platform in ['ios', 'android']) {
+  for (final platform in ['ios', 'android', 'windows']) {
     testWidgets('$platform store handoff can be retried after failure', (
       tester,
     ) async {
       final events = <Map<String, dynamic>>[];
-      final storeIds = <String?>[];
+      final destination = switch (platform) {
+        'ios' => '123456789',
+        'windows' => '9NM1S5XRR77R',
+        _ => 'https://play.google.com/store/apps/details?id=com.example.app',
+      };
+      final storeIds = <(String?, String?)>[];
+      expect(ReviewPrompt.supportsPlatform(platform), isTrue);
       final prompt = ReviewPrompt(
         platform: platform,
         isActive: () => true,
         claim: () async => ReviewClaim(
           requestId: _requestId,
           platform: platform,
-          destination: platform == 'ios'
-              ? '123456789'
-              : 'https://play.google.com/store/apps/details?id=com.example.app',
+          destination: destination,
         ),
         recordEvent: (requestId, event) async {
           expect(requestId, _requestId);
           events.add(event);
         },
-        openStoreListing: (appStoreId) async {
-          storeIds.add(appStoreId);
+        openStoreListing: ({appStoreId, microsoftStoreId}) async {
+          storeIds.add((appStoreId, microsoftStoreId));
           if (storeIds.length == 1) throw StateError('Store unavailable');
         },
       );
@@ -81,8 +85,11 @@ void main() {
       await tester.pumpAndSettle();
       await shown;
 
-      final expectedId = platform == 'ios' ? '123456789' : null;
-      expect(storeIds, [expectedId, expectedId]);
+      final expectedIds = (
+        platform == 'ios' ? destination : null,
+        platform == 'windows' ? destination : null,
+      );
+      expect(storeIds, [expectedIds, expectedIds]);
       expect(events.map((event) => event['event_type']), [
         'rate_app_tapped',
         'store_handoff_failed',
