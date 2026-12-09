@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_app_logger/service/review_prompt.dart';
 
@@ -54,6 +55,17 @@ void main() {
         _ => 'https://play.google.com/store/apps/details?id=com.example.app',
       };
       final storeIds = <(String?, String?)>[];
+      final storeUrls = <String>[];
+      if (platform == 'windows') {
+        const channel = MethodChannel('plugins.flutter.io/url_launcher');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'launch');
+          storeUrls.add(call.arguments['url'] as String);
+          return storeUrls.length > 1;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
       expect(ReviewPrompt.supportsPlatform(platform), isTrue);
       final prompt = ReviewPrompt(
         platform: platform,
@@ -67,10 +79,12 @@ void main() {
           expect(requestId, _requestId);
           events.add(event);
         },
-        openStoreListing: ({appStoreId, microsoftStoreId}) async {
-          storeIds.add((appStoreId, microsoftStoreId));
-          if (storeIds.length == 1) throw StateError('Store unavailable');
-        },
+        openStoreListing: platform == 'windows'
+            ? null
+            : ({appStoreId, microsoftStoreId}) async {
+                storeIds.add((appStoreId, microsoftStoreId));
+                if (storeIds.length == 1) throw StateError('Store unavailable');
+              },
       );
       final context = await _screen(tester);
       final shown = prompt.maybePrompt(context);
@@ -85,11 +99,13 @@ void main() {
       await tester.pumpAndSettle();
       await shown;
 
-      final expectedIds = (
-        platform == 'ios' ? destination : null,
-        platform == 'windows' ? destination : null,
-      );
-      expect(storeIds, [expectedIds, expectedIds]);
+      if (platform == 'windows') {
+        final url = 'ms-windows-store://review/?ProductId=$destination';
+        expect(storeUrls, [url, url]);
+      } else {
+        final expectedIds = (platform == 'ios' ? destination : null, null);
+        expect(storeIds, [expectedIds, expectedIds]);
+      }
       expect(events.map((event) => event['event_type']), [
         'rate_app_tapped',
         'store_handoff_failed',

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:in_app_review/in_app_review.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../util/uuid_util.dart';
 
@@ -45,8 +46,7 @@ class ReviewPrompt {
     required this.recordEvent,
     Future<void> Function({String? appStoreId, String? microsoftStoreId})?
     openStoreListing,
-  }) : openStoreListing =
-           openStoreListing ?? InAppReview.instance.openStoreListing;
+  }) : openStoreListing = openStoreListing ?? _openStoreListing;
 
   final String platform;
   final bool Function() isActive;
@@ -61,6 +61,26 @@ class ReviewPrompt {
 
   static bool supportsPlatform(String platform) =>
       const {'ios', 'macos', 'android', 'windows'}.contains(platform);
+
+  static Future<void> _openStoreListing({
+    String? appStoreId,
+    String? microsoftStoreId,
+  }) async {
+    if (microsoftStoreId == null) {
+      await InAppReview.instance.openStoreListing(appStoreId: appStoreId);
+      return;
+    }
+
+    final uri = Uri(
+      scheme: 'ms-windows-store',
+      host: 'review',
+      path: '/',
+      queryParameters: {'ProductId': microsoftStoreId},
+    );
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      throw StateError('Microsoft Store could not be opened');
+    }
+  }
 
   bool _screenIsReady(BuildContext context) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
