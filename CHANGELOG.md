@@ -1,12 +1,8 @@
-## Unreleased
+## 0.1.0 - 2026-12-10
 
 - Add SDK-managed store review prompts on iOS, macOS, and Android with durable
   tap and handoff event delivery.
-
 - Rename the named log-label parameter to `action` on all logging methods.
-
-## 0.1.0 - 2026-11-29
-
 - Preserve queued logs across offline, rate-limited, and daily-quota periods.
 - Pause quota-blocked delivery until the server-provided UTC reset without
   creating rapid retry loops.
